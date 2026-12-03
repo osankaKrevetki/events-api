@@ -15,19 +15,37 @@ public class BookingServiceTests
     public async Task CreateBooking_ForExistingEvent_ReturnsPendingBooking()
     {
         // Arrange
-        var (bookings, _, eventId) = BookingTestData.CreateWithEvent();
-        var before = DateTime.UtcNow.AddMinutes(-1);
+        var createdAt = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+        var (bookings, _, eventId) = BookingTestData.CreateWithEvent(timeProvider: new FixedTimeProvider(createdAt));
 
         // Act
         var booking = await bookings.CreateBookingAsync(eventId);
-        var after = DateTime.UtcNow.AddMinutes(1);
 
         // Assert
         booking.Id.Should().NotBeEmpty();
         booking.EventId.Should().Be(eventId);
         booking.Status.Should().Be(BookingStatus.Pending);
-        booking.CreatedAt.Should().BeOnOrAfter(before).And.BeOnOrBefore(after);
+        booking.CreatedAt.Should().Be(createdAt);
         booking.ProcessedAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ConfirmBooking_FillsProcessedAtFromTimeProvider()
+    {
+        // Arrange
+        var createdAt = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+        var time = new FixedTimeProvider(createdAt);
+        var (bookings, _, eventId) = BookingTestData.CreateWithEvent(timeProvider: time);
+        var created = await bookings.CreateBookingAsync(eventId);
+
+        // Act
+        time.Advance(TimeSpan.FromMinutes(5));
+        await bookings.ConfirmBookingAsync(created.Id);
+
+        // Assert
+        var found = await bookings.GetBookingByIdAsync(created.Id);
+        found.Status.Should().Be(BookingStatus.Confirmed);
+        found.ProcessedAt.Should().Be(createdAt.AddMinutes(5));
     }
 
     [Fact]
@@ -107,6 +125,44 @@ public class BookingServiceTests
 
         // Assert
         pending.Select(b => b.Id).Should().Equal(staysPending.Id);
+    }
+
+    [Fact]
+    public async Task ConfirmBooking_AlreadyRejectedBooking_IsIgnored()
+    {
+        // Arrange
+        var time = new FixedTimeProvider(new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc));
+        var (bookings, _, eventId) = BookingTestData.CreateWithEvent(timeProvider: time);
+        var created = await bookings.CreateBookingAsync(eventId);
+
+        // Act
+        await bookings.RejectBookingAsync(created.Id);
+        time.Advance(TimeSpan.FromMinutes(5));
+        await bookings.ConfirmBookingAsync(created.Id);
+
+        // Assert
+        var found = await bookings.GetBookingByIdAsync(created.Id);
+        found.Status.Should().Be(BookingStatus.Rejected);
+        found.ProcessedAt.Should().Be(created.CreatedAt, "повторная обработка не меняет уже обработанную бронь");
+    }
+
+    [Fact]
+    public async Task RejectBooking_AlreadyConfirmedBooking_IsIgnored()
+    {
+        // Arrange
+        var time = new FixedTimeProvider(new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc));
+        var (bookings, _, eventId) = BookingTestData.CreateWithEvent(timeProvider: time);
+        var created = await bookings.CreateBookingAsync(eventId);
+
+        // Act
+        await bookings.ConfirmBookingAsync(created.Id);
+        time.Advance(TimeSpan.FromMinutes(5));
+        await bookings.RejectBookingAsync(created.Id);
+
+        // Assert
+        var found = await bookings.GetBookingByIdAsync(created.Id);
+        found.Status.Should().Be(BookingStatus.Confirmed);
+        found.ProcessedAt.Should().Be(created.CreatedAt);
     }
 
     [Fact]

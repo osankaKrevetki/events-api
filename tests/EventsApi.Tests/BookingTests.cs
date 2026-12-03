@@ -62,4 +62,32 @@ public class BookingTests
         rejected.EventId.Should().Be(booking.EventId);
         rejected.CreatedAt.Should().Be(booking.CreatedAt);
     }
+
+    [Fact]
+    public void Confirm_AlreadyProcessedBooking_ThrowsInvalidOperationException()
+    {
+        // Arrange
+        var booking = Booking.CreatePending(Guid.NewGuid(), DateTime.UtcNow).Confirm(DateTime.UtcNow);
+
+        // Act
+        var act = () => booking.Confirm(DateTime.UtcNow.AddSeconds(5));
+
+        // Assert
+        act.Should().Throw<InvalidOperationException>()
+            .WithMessage("*уже обработана*");
+    }
+
+    [Fact]
+    public void Reject_AlreadyProcessedBooking_ThrowsInvalidOperationException()
+    {
+        // Arrange
+        var booking = Booking.CreatePending(Guid.NewGuid(), DateTime.UtcNow).Reject(DateTime.UtcNow);
+
+        // Act
+        var act = () => booking.Reject(DateTime.UtcNow.AddSeconds(5));
+
+        // Assert
+        act.Should().Throw<InvalidOperationException>()
+            .WithMessage("*уже обработана*");
+    }
 }
