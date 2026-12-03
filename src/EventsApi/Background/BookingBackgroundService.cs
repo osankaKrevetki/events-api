@@ -1,3 +1,4 @@
+using EventsApi.Exceptions;
 using EventsApi.Services;
 
 namespace EventsApi.Background;
@@ -5,15 +6,19 @@ namespace EventsApi.Background;
 /// <summary>
 /// Фоновая обработка броней: периодически ищет брони в статусе Pending,
 /// имитирует обращение к внешней системе задержкой и подтверждает их.
+/// Если мероприятие к моменту обработки удалено, бронь отклоняется.
 /// </summary>
 public class BookingBackgroundService : BackgroundService
 {
     /// <summary>Задержка обработки одной брони по умолчанию — имитация внешнего вызова.</summary>
     public static readonly TimeSpan DefaultProcessingDelay = TimeSpan.FromSeconds(2);
 
+    private const int MaxDegreeOfParallelism = 3;
+
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(500);
 
     private readonly IBookingService _bookingService;
+    private readonly IEventService _eventService;
     private readonly ILogger<BookingBackgroundService> _logger;
     private readonly TimeSpan _processingDelay;
 
@@ -23,10 +28,12 @@ public class BookingBackgroundService : BackgroundService
     /// </summary>
     public BookingBackgroundService(
         IBookingService bookingService,
+        IEventService eventService,
         ILogger<BookingBackgroundService> logger,
         TimeSpan? processingDelay = null)
     {
         _bookingService = bookingService;
+        _eventService = eventService;
         _logger = logger;
         _processingDelay = processingDelay ?? DefaultProcessingDelay;
     }
@@ -64,15 +71,37 @@ public class BookingBackgroundService : BackgroundService
     {
         var pending = await _bookingService.GetPendingBookingsAsync(cancellationToken);
 
-        foreach (var booking in pending)
-        {
-            // Искусственная задержка: имитация обращения к внешней системе бронирования.
-            await Task.Delay(_processingDelay, cancellationToken);
+        // Брони обрабатываются параллельно с ограничением, чтобы очередь
+        // не росла по времени линейно при долгих «внешних вызовах».
+        await Parallel.ForEachAsync(
+            pending,
+            new ParallelOptions
+            {
+                MaxDegreeOfParallelism = MaxDegreeOfParallelism,
+                CancellationToken = cancellationToken
+            },
+            async (booking, token) =>
+            {
+                // Искусственная задержка: имитация обращения к внешней системе бронирования.
+                await Task.Delay(_processingDelay, token);
 
-            await _bookingService.ConfirmBookingAsync(booking.Id, cancellationToken);
-            _logger.LogInformation("Бронь {BookingId} на мероприятие {EventId} подтверждена",
-                booking.Id, booking.EventId);
-        }
+                try
+                {
+                    _eventService.GetById(booking.EventId);
+                }
+                catch (NotFoundException)
+                {
+                    await _bookingService.RejectBookingAsync(booking.Id, token);
+                    _logger.LogWarning(
+                        "Бронь {BookingId} отклонена: мероприятие {EventId} удалено до обработки",
+                        booking.Id, booking.EventId);
+                    return;
+                }
+
+                await _bookingService.ConfirmBookingAsync(booking.Id, token);
+                _logger.LogInformation("Бронь {BookingId} на мероприятие {EventId} подтверждена",
+                    booking.Id, booking.EventId);
+            });
     }
 
     private static async Task<bool> TryDelayAsync(TimeSpan delay, CancellationToken cancellationToken)

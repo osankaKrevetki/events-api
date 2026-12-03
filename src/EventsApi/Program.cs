@@ -55,6 +55,7 @@ builder.Services.AddSwaggerGen(options =>
 });
 
 builder.Services.AddSingleton<IEventService, EventService>();
+builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<IBookingService, BookingService>();
 builder.Services.AddHostedService<BookingBackgroundService>();
 
