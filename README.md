@@ -25,10 +25,13 @@ Swagger UI — по адресу http://localhost:5140/swagger
 
 ## Тесты
 
-Юнит-тесты написаны на xUnit + FluentAssertions и покрывают бизнес-логику `EventService`
-(CRUD-операции, фильтрацию, пагинацию, неуспешные сценарии: несуществующий id,
-некорректные даты и параметры пагинации) и глобальный обработчик исключений
-`ExceptionHandlingMiddleware` (статус-коды, content-type, состав тела Problem Details).
+Юнит-тесты написаны на xUnit + FluentAssertions и покрывают:
+
+- бизнес-логику `EventService` (CRUD-операции, фильтрация, пагинация, неуспешные сценарии);
+- глобальный обработчик исключений `ExceptionHandlingMiddleware` (статус-коды, content-type, состав тела Problem Details);
+- `BookingService` (создание и получение броней, смена статуса, бронирование несуществующего или удалённого мероприятия);
+- модель `Booking` (переходы Pending → Confirmed / Rejected);
+- фоновый сервис `BookingBackgroundService` (подтверждение Pending-броней и корректная остановка).
 
 ```bash
 dotnet test
@@ -38,15 +41,17 @@ dotnet test
 
 ```
 src/EventsApi/
-├── Controllers/   # EventsController — тонкие эндпоинты, только вызовы сервиса
+├── Background/    # BookingBackgroundService — фоновая обработка Pending-броней
+├── Controllers/   # EventsController и BookingsController — тонкие эндпоинты,
+│                  # только вызовы сервисов
 ├── Dtos/          # EventRequest (+ валидация), EventResponse, EventQuery,
-│                  # PaginatedResult, маппинг
+│                  # PaginatedResult, BookingResponse, маппинг
 ├── Exceptions/    # NotFoundException и ValidationException для сервиса
 ├── Middleware/    # ExceptionHandlingMiddleware — глобальная обработка ошибок
-├── Models/        # Доменная модель Event
-├── Services/      # IEventService и его in-memory реализация EventService
+├── Models/        # Доменные модели Event, EventValidation, Booking, BookingStatus
+├── Services/      # IEventService/EventService, IBookingService/BookingService
 └── Program.cs     # Регистрация зависимостей (DI), Swagger, обработка ошибок
-tests/EventsApi.Tests/  # Юнит-тесты EventService (xUnit)
+tests/EventsApi.Tests/  # Юнит-тесты (xUnit)
 ```
 
 `EventService` зарегистрирован как **Singleton**: список мероприятий хранится в самом сервисе
@@ -55,13 +60,15 @@ singleton используется параллельными запросами
 
 ## API
 
-| Метод    | Путь           | Описание                         | Успех            | Ошибки     |
-|----------|----------------|----------------------------------|------------------|------------|
-| `GET`    | `/events`      | Список мероприятий с фильтрацией и пагинацией | `200 OK` | `400` |
-| `GET`    | `/events/{id}` | Мероприятие по id                | `200 OK`         | `404`      |
-| `POST`   | `/events`      | Создать мероприятие              | `201 Created`    | `400`      |
-| `PUT`    | `/events/{id}` | Полностью обновить мероприятие   | `200 OK`         | `400`, `404` |
-| `DELETE` | `/events/{id}` | Удалить мероприятие              | `204 No Content` | `404`      |
+| Метод    | Путь                 | Описание                                        | Успех            | Ошибки        |
+|----------|----------------------|-------------------------------------------------|------------------|---------------|
+| `GET`    | `/events`            | Список мероприятий с фильтрацией и пагинацией   | `200 OK`         | `400`         |
+| `GET`    | `/events/{id}`       | Мероприятие по id                               | `200 OK`         | `404`         |
+| `POST`   | `/events`            | Создать мероприятие                             | `201 Created`    | `400`         |
+| `POST`   | `/events/{id}/book`  | Создать бронь на мероприятие                    | `202 Accepted`   | `404`         |
+| `PUT`    | `/events/{id}`       | Полностью обновить мероприятие                  | `200 OK`         | `400`, `404`  |
+| `DELETE` | `/events/{id}`       | Удалить мероприятие                             | `204 No Content` | `404`         |
+| `GET`    | `/bookings/{id}`     | Бронь по id с текущим статусом                  | `200 OK`         | `404`         |
 
 `id` — GUID, генерируется сервером при создании. `POST` возвращает созданное мероприятие
 и заголовок `Location` со ссылкой на него.
@@ -138,7 +145,78 @@ GET /events?title=dotnet&from=2026-02-01T00:00:00&to=2026-02-28T23:59:59&page=1&
 }
 ```
 
-### Ошибки
+## Бронирования
+
+### Модель
+
+| Поле         | Тип           | Описание                                              |
+|--------------|---------------|-------------------------------------------------------|
+| `id`         | Guid          | Уникальный идентификатор брони                        |
+| `eventId`    | Guid          | Мероприятие, к которому относится бронь               |
+| `status`     | BookingStatus | `Pending`, `Confirmed` или `Rejected`                 |
+| `createdAt`  | DateTime      | Дата и время создания брони                           |
+| `processedAt`| DateTime?     | Дата и время обработки; `null`, пока статус `Pending` |
+
+Бронь создаётся в статусе `Pending` и не может быть создана для несуществующего
+или удалённого мероприятия (404). Данные хранятся в памяти приложения.
+
+### Паттерн «быстрый ответ + отложенная обработка»
+
+`POST /events/{id}/book` мгновенно создаёт бронь и возвращает `202 Accepted`
+с телом брони и заголовком `Location`, ссылающимся на её ресурс:
+
+```
+HTTP/1.1 202 Accepted
+Location: /bookings/9537f2d0-ffd2-4c42-aff6-5af0ac325a71
+
+{
+  "id": "9537f2d0-ffd2-4c42-aff6-5af0ac325a71",
+  "eventId": "4e9fa57c-3cc8-4c45-9a9c-416e0402ba99",
+  "status": "Pending",
+  "createdAt": "2026-12-03T08:52:06.0734257Z",
+  "processedAt": null
+}
+```
+
+Дальнейшую обработку выполняет `BookingBackgroundService` (на базе `BackgroundService`,
+зарегистрирован через `AddHostedService`):
+
+1. не реже двух раз в секунду опрашивает хранилище на наличие броней в статусе `Pending`;
+2. обрабатывает брони параллельно, но не более трёх одновременно, — очередь не растёт
+   по времени линейно при долгих «внешних вызовах»;
+3. для каждой выполняет искусственную задержку 2 секунды — имитацию обращения
+   к внешней системе бронирования;
+4. переводит бронь в статус `Confirmed` и заполняет `processedAt`;
+   если мероприятие удалено к моменту обработки — в статус `Rejected`;
+5. результат виден по `GET /bookings/{id}`.
+
+Смена статуса возможна только из `Pending`: повторная обработка уже обработанной брони
+(подобранной фоновым сервисом повторно) игнорируется, а прямые вызовы `Confirm`/`Reject`
+в модели бросают `InvalidOperationException`. Время создания и обработки берётся
+из `TimeProvider` — в тестах подставляется фиксированное.
+
+### Сценарий использования
+
+```bash
+# 1. Создать мероприятие
+curl -X POST http://localhost:5140/events -H "Content-Type: application/json" \
+  -d '{"title":"Конференция .NET","startAt":"2027-01-10T10:00:00","endAt":"2027-01-12T18:00:00"}'
+# → 201 Created, в ответе id мероприятия
+
+# 2. Забронировать место — быстрый ответ
+curl -i -X POST http://localhost:5140/events/<eventId>/book
+# → 202 Accepted, Location: /bookings/<bookingId>, status: Pending
+
+# 3. Проверить статус сразу
+curl http://localhost:5140/bookings/<bookingId>
+# → {"status":"Pending", ...}
+
+# 4. Подождать несколько секунд и повторить
+curl http://localhost:5140/bookings/<bookingId>
+# → {"status":"Confirmed", "processedAt":"2026-12-03T08:52:08.2202439Z", ...}
+```
+
+## Ошибки
 
 Все ошибки возвращаются в едином формате [Problem Details (RFC 7807)](https://datatracker.ietf.org/doc/html/rfc7807)
 с типом содержимого `application/problem+json` и общими полями: `title`, `status`, `detail`
