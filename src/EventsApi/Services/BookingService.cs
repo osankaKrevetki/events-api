@@ -6,18 +6,21 @@ namespace EventsApi.Services;
 /// <summary>
 /// Реализация IBookingService с хранением броней в памяти приложения.
 /// Бронь можно создать только для существующего мероприятия: отсутствие мероприятия
-/// приводит к NotFoundException (404 на уровне API).
+/// приводит к NotFoundException (404 на уровне API). Время создания и обработки
+/// берётся из TimeProvider, чтобы тесты могли подставлять фиксированное время.
 /// </summary>
 public class BookingService : IBookingService
 {
     private readonly IEventService _eventService;
+    private readonly TimeProvider _timeProvider;
     private readonly List<Booking> _bookings = new();
     private readonly object _lock = new();
 
     /// <summary>Создаёт сервис броней поверх сервиса мероприятий.</summary>
-    public BookingService(IEventService eventService)
+    public BookingService(IEventService eventService, TimeProvider timeProvider)
     {
         _eventService = eventService;
+        _timeProvider = timeProvider;
     }
 
     /// <inheritdoc />
@@ -26,7 +29,7 @@ public class BookingService : IBookingService
         // GetById бросает NotFoundException, если мероприятие не существует или было удалено.
         _eventService.GetById(eventId);
 
-        var booking = Booking.CreatePending(eventId, DateTime.UtcNow);
+        var booking = Booking.CreatePending(eventId, _timeProvider.GetUtcNow().UtcDateTime);
 
         lock (_lock)
         {
@@ -62,12 +65,18 @@ public class BookingService : IBookingService
 
     /// <inheritdoc />
     public Task ConfirmBookingAsync(Guid bookingId, CancellationToken cancellationToken = default) =>
-        ProcessAsync(bookingId, booking => booking.Confirm(DateTime.UtcNow));
+        ProcessAsync(bookingId, booking => booking.Confirm(UtcNow()));
 
     /// <inheritdoc />
     public Task RejectBookingAsync(Guid bookingId, CancellationToken cancellationToken = default) =>
-        ProcessAsync(bookingId, booking => booking.Reject(DateTime.UtcNow));
+        ProcessAsync(bookingId, booking => booking.Reject(UtcNow()));
 
+    private DateTime UtcNow() => _timeProvider.GetUtcNow().UtcDateTime;
+
+    /// <summary>
+    /// Меняет статус брони. Уже обработанная бронь (не Pending) пропускается без изменений:
+    /// фоновый сервис мог подобрать её повторно, пока результат первой обработки не был виден.
+    /// </summary>
     private Task ProcessAsync(Guid bookingId, Func<Booking, Booking> process)
     {
         lock (_lock)
@@ -76,6 +85,11 @@ public class BookingService : IBookingService
             if (index < 0)
             {
                 throw new NotFoundException($"Бронь с id '{bookingId}' не найдена.");
+            }
+
+            if (_bookings[index].Status != BookingStatus.Pending)
+            {
+                return Task.CompletedTask;
             }
 
             _bookings[index] = process(_bookings[index]);

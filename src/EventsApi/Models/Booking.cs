@@ -30,17 +30,42 @@ public record Booking
         CreatedAt = createdAtUtc
     };
 
-    /// <summary>Возвращает подтверждённую копию брони с заполненным ProcessedAt.</summary>
-    public Booking Confirm(DateTime processedAtUtc) => this with
+    /// <summary>
+    /// Возвращает подтверждённую копию брони с заполненным ProcessedAt.
+    /// Смена статуса возможна только из Pending.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Бронь уже обработана.</exception>
+    public Booking Confirm(DateTime processedAtUtc)
     {
-        Status = BookingStatus.Confirmed,
-        ProcessedAt = processedAtUtc
-    };
+        ThrowIfAlreadyProcessed();
+        return this with
+        {
+            Status = BookingStatus.Confirmed,
+            ProcessedAt = processedAtUtc
+        };
+    }
 
-    /// <summary>Возвращает отклонённую копию брони с заполненным ProcessedAt.</summary>
-    public Booking Reject(DateTime processedAtUtc) => this with
+    /// <summary>
+    /// Возвращает отклонённую копию брони с заполненным ProcessedAt.
+    /// Смена статуса возможна только из Pending.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Бронь уже обработана.</exception>
+    public Booking Reject(DateTime processedAtUtc)
     {
-        Status = BookingStatus.Rejected,
-        ProcessedAt = processedAtUtc
-    };
+        ThrowIfAlreadyProcessed();
+        return this with
+        {
+            Status = BookingStatus.Rejected,
+            ProcessedAt = processedAtUtc
+        };
+    }
+
+    private void ThrowIfAlreadyProcessed()
+    {
+        if (Status != BookingStatus.Pending)
+        {
+            throw new InvalidOperationException(
+                $"Бронь '{Id}' уже обработана (статус {Status}); повторная смена статуса запрещена.");
+        }
+    }
 }
