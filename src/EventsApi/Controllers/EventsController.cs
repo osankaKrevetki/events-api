@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace EventsApi.Controllers;
 
 /// <summary>
-/// CRUD-операции над мероприятиями.
+/// CRUD-операции над мероприятиями и создание броней.
 /// </summary>
 [ApiController]
 [Route("events")]
@@ -13,11 +13,13 @@ namespace EventsApi.Controllers;
 public class EventsController : ControllerBase
 {
     private readonly IEventService _eventService;
+    private readonly IBookingService _bookingService;
 
     /// <summary>Создаёт контроллер.</summary>
-    public EventsController(IEventService eventService)
+    public EventsController(IEventService eventService, IBookingService bookingService)
     {
         _eventService = eventService;
+        _bookingService = bookingService;
     }
 
     /// <summary>
@@ -70,6 +72,24 @@ public class EventsController : ControllerBase
     {
         var created = _eventService.Create(request.ToModel());
         return CreatedAtAction(nameof(GetById), new { id = created.Id }, created.ToResponse());
+    }
+
+    /// <summary>
+    /// Создать бронь на мероприятие. Быстрый ответ: 202 Accepted со ссылкой на ресурс брони в Location;
+    /// сама обработка выполняется фоновым сервисом.
+    /// </summary>
+    [HttpPost("{id:guid}/book")]
+    [ProducesResponseType(typeof(BookingResponse), StatusCodes.Status202Accepted)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<AcceptedAtActionResult> Book(Guid id)
+    {
+        var booking = await _bookingService.CreateBookingAsync(id);
+
+        return AcceptedAtAction(
+            nameof(BookingsController.GetById),
+            "Bookings",
+            new { id = booking.Id },
+            booking.ToResponse());
     }
 
     /// <summary>Полностью обновить мероприятие.</summary>
