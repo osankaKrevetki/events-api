@@ -21,12 +21,15 @@ internal static class TestEventData
         string title = "Мероприятие",
         DateTime? start = null,
         DateTime? end = null,
-        string? description = "Описание") => new()
+        string? description = "Описание",
+        int totalSeats = 100) => new()
         {
             Title = title,
             Description = description,
             StartAt = start ?? Jan10,
-            EndAt = end ?? Jan12
+            EndAt = end ?? Jan12,
+            TotalSeats = totalSeats,
+            AvailableSeats = totalSeats
         };
 
     /// <summary>DotNet Conf: 10–12 января.</summary>
@@ -35,7 +38,9 @@ internal static class TestEventData
         Title = "DotNet Conf",
         Description = "Конференция по .NET",
         StartAt = Jan10,
-        EndAt = Jan12
+        EndAt = Jan12,
+        TotalSeats = 100,
+        AvailableSeats = 100
     };
 
     /// <summary>Python Meetup: 1–3 февраля.</summary>
@@ -43,7 +48,9 @@ internal static class TestEventData
     {
         Title = "Python Meetup",
         StartAt = Feb1,
-        EndAt = Feb3
+        EndAt = Feb3,
+        TotalSeats = 100,
+        AvailableSeats = 100
     };
 
     /// <summary>dotnet party: 5–6 марта.</summary>
@@ -51,7 +58,9 @@ internal static class TestEventData
     {
         Title = "dotnet party",
         StartAt = Mar5,
-        EndAt = Mar6
+        EndAt = Mar6,
+        TotalSeats = 100,
+        AvailableSeats = 100
     };
 
     /// <summary>Сервис с тремя мероприятиями: DotNet Conf, Python Meetup, dotnet party.</summary>

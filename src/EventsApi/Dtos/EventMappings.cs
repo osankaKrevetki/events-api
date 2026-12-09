@@ -13,7 +13,9 @@ public static class EventMappings
         Title = request.Title!.Trim(),
         Description = request.Description,
         StartAt = request.StartAt!.Value,
-        EndAt = request.EndAt!.Value
+        EndAt = request.EndAt!.Value,
+        TotalSeats = request.TotalSeats!.Value,
+        AvailableSeats = request.TotalSeats!.Value
     };
 
     /// <summary>Собирает ответ API из доменной модели.</summary>
@@ -23,7 +25,9 @@ public static class EventMappings
         Title = model.Title,
         Description = model.Description,
         StartAt = model.StartAt,
-        EndAt = model.EndAt
+        EndAt = model.EndAt,
+        TotalSeats = model.TotalSeats,
+        AvailableSeats = model.AvailableSeats
     };
 
     /// <summary>

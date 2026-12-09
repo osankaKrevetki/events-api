@@ -207,4 +207,80 @@ public class BookingServiceTests
         await act.Should().ThrowAsync<NotFoundException>()
             .WithMessage("*не найдена*");
     }
+
+    [Fact]
+    public async Task CreateBooking_DecreasesAvailableSeats()
+    {
+        // Arrange
+        var (bookings, events, eventId) = BookingTestData.CreateWithEvent(totalSeats: 5);
+
+        // Act
+        await bookings.CreateBookingAsync(eventId);
+
+        // Assert
+        events.GetById(eventId).AvailableSeats.Should().Be(4);
+    }
+
+    [Fact]
+    public async Task CreateBooking_MultipleBookingsUpToLimit_AllSucceedWithUniqueIds()
+    {
+        // Arrange
+        var (bookings, events, eventId) = BookingTestData.CreateWithEvent(totalSeats: 3);
+
+        // Act
+        var first = await bookings.CreateBookingAsync(eventId);
+        var second = await bookings.CreateBookingAsync(eventId);
+        var third = await bookings.CreateBookingAsync(eventId);
+
+        // Assert
+        new[] { first.Id, second.Id, third.Id }.Should().OnlyHaveUniqueItems();
+        events.GetById(eventId).AvailableSeats.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task CreateBooking_SeatsExhausted_ThrowsNoAvailableSeatsException()
+    {
+        // Arrange
+        var (bookings, _, eventId) = BookingTestData.CreateWithEvent(totalSeats: 1);
+        await bookings.CreateBookingAsync(eventId);
+
+        // Act
+        var act = () => bookings.CreateBookingAsync(eventId);
+
+        // Assert
+        await act.Should().ThrowAsync<NoAvailableSeatsException>()
+            .WithMessage(NoAvailableSeatsException.DefaultMessage);
+    }
+
+    [Fact]
+    public async Task RejectBooking_ReleasesSeatAndAllowsNewBooking()
+    {
+        // Arrange
+        var (bookings, events, eventId) = BookingTestData.CreateWithEvent(totalSeats: 1);
+        var created = await bookings.CreateBookingAsync(eventId);
+
+        // Act
+        await bookings.RejectBookingAsync(created.Id);
+        var replacement = await bookings.CreateBookingAsync(eventId);
+
+        // Assert
+        events.GetById(eventId).AvailableSeats.Should().Be(0);
+        (await bookings.GetBookingByIdAsync(created.Id)).Status.Should().Be(BookingStatus.Rejected);
+        replacement.Id.Should().NotBe(created.Id);
+    }
+
+    [Fact]
+    public async Task RejectBooking_AfterEventDeleted_RejectsWithoutSeatRelease()
+    {
+        // Arrange
+        var (bookings, events, eventId) = BookingTestData.CreateWithEvent(totalSeats: 1);
+        var created = await bookings.CreateBookingAsync(eventId);
+        events.Delete(eventId);
+
+        // Act
+        await bookings.RejectBookingAsync(created.Id);
+
+        // Assert
+        (await bookings.GetBookingByIdAsync(created.Id)).Status.Should().Be(BookingStatus.Rejected);
+    }
 }
