@@ -28,6 +28,11 @@ public class EventRequest : IValidatableObject
     [Required(ErrorMessage = "Поле EndAt обязательно.")]
     public DateTime? EndAt { get; set; }
 
+    /// <summary>Общее количество мест на мероприятии; должно быть больше нуля.</summary>
+    /// <example>100</example>
+    [Required(ErrorMessage = "Поле TotalSeats обязательно.")]
+    public int? TotalSeats { get; set; }
+
     /// <inheritdoc />
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
@@ -40,6 +45,11 @@ public class EventRequest : IValidatableObject
         if (StartAt.HasValue && EndAt.HasValue && !EventValidation.IsEndAfterStart(StartAt.Value, EndAt.Value))
         {
             yield return new ValidationResult(EventValidation.EndBeforeStartMessage, new[] { nameof(EndAt) });
+        }
+
+        if (TotalSeats.HasValue && !EventValidation.IsValidTotalSeats(TotalSeats.Value))
+        {
+            yield return new ValidationResult(EventValidation.TotalSeatsInvalidMessage, new[] { nameof(TotalSeats) });
         }
     }
 }

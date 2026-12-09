@@ -105,7 +105,15 @@ public class EventService : IEventService
 
             Validate(updatedEvent);
 
-            var updated = updatedEvent with { Id = id };
+            // Занятые брони места сохраняются: при изменении TotalSeats
+            // AvailableSeats пересчитывается, а не сбрасывается.
+            var bookedSeats = _events[index].TotalSeats - _events[index].AvailableSeats;
+
+            var updated = updatedEvent with
+            {
+                Id = id,
+                AvailableSeats = Math.Max(0, updatedEvent.TotalSeats - bookedSeats)
+            };
             _events[index] = updated;
 
             return updated;
@@ -124,6 +132,43 @@ public class EventService : IEventService
         }
     }
 
+    /// <inheritdoc />
+    public bool TryReserveSeats(Guid eventId, int count = 1)
+    {
+        lock (_lock)
+        {
+            var index = _events.FindIndex(e => e.Id == eventId);
+            if (index < 0)
+            {
+                throw new NotFoundException($"Мероприятие с id '{eventId}' не найдено.");
+            }
+
+            var reserved = _events[index].TryReserveSeats(count);
+            if (reserved is null)
+            {
+                return false;
+            }
+
+            _events[index] = reserved;
+            return true;
+        }
+    }
+
+    /// <inheritdoc />
+    public void ReleaseSeats(Guid eventId, int count = 1)
+    {
+        lock (_lock)
+        {
+            var index = _events.FindIndex(e => e.Id == eventId);
+            if (index < 0)
+            {
+                throw new NotFoundException($"Мероприятие с id '{eventId}' не найдено.");
+            }
+
+            _events[index] = _events[index].ReleaseSeats(count);
+        }
+    }
+
     /// <summary>
     /// Проверяет бизнес-правила мероприятия — см. <see cref="EventValidation"/>.
     /// </summary>
@@ -138,6 +183,11 @@ public class EventService : IEventService
         if (!EventValidation.IsEndAfterStart(model.StartAt, model.EndAt))
         {
             throw new ValidationException(EventValidation.EndBeforeStartMessage);
+        }
+
+        if (!EventValidation.IsValidTotalSeats(model.TotalSeats))
+        {
+            throw new ValidationException(EventValidation.TotalSeatsInvalidMessage);
         }
     }
 }
