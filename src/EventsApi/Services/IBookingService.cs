@@ -8,8 +8,11 @@ namespace EventsApi.Services;
 /// </summary>
 public interface IBookingService
 {
-    /// <summary>Создаёт бронь в статусе Pending для указанного мероприятия.</summary>
+    /// <summary>
+    /// Создаёт бронь в статусе Pending для указанного мероприятия, атомарно резервируя место.
+    /// </summary>
     /// <exception cref="NotFoundException">Мероприятие не найдено.</exception>
+    /// <exception cref="NoAvailableSeatsException">Свободных мест не осталось (409 на уровне API).</exception>
     Task<Booking> CreateBookingAsync(Guid eventId, CancellationToken cancellationToken = default);
 
     /// <summary>Возвращает бронь по идентификатору.</summary>
@@ -23,7 +26,10 @@ public interface IBookingService
     /// <exception cref="NotFoundException">Бронь не найдена.</exception>
     Task ConfirmBookingAsync(Guid bookingId, CancellationToken cancellationToken = default);
 
-    /// <summary>Переводит бронь в статус Rejected и заполняет ProcessedAt.</summary>
+    /// <summary>
+    /// Переводит Pending-бронь в статус Rejected и возвращает зарезервированное место в пул,
+    /// если событие ещё существует.
+    /// </summary>
     /// <exception cref="NotFoundException">Бронь не найдена.</exception>
     Task RejectBookingAsync(Guid bookingId, CancellationToken cancellationToken = default);
 }

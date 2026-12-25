@@ -97,6 +97,23 @@ public class ExceptionHandlingMiddlewareTests
         context.Response.Body.Length.Should().Be(0);
     }
 
+    [Fact]
+    public async Task NoAvailableSeatsException_Returns409ProblemDetails()
+    {
+        // Arrange
+        var exception = new NoAvailableSeatsException();
+
+        // Act
+        var (statusCode, contentType, body) = await InvokeAsync(exception, "/events/00000000-0000-0000-0000-000000000000/book");
+
+        // Assert
+        statusCode.Should().Be(StatusCodes.Status409Conflict);
+        contentType.Should().Be("application/problem+json");
+        body.RootElement.GetProperty("title").GetString().Should().Be("Нет свободных мест");
+        body.RootElement.GetProperty("detail").GetString().Should().Be(NoAvailableSeatsException.DefaultMessage);
+        body.RootElement.GetProperty("traceId").GetString().Should().NotBeNullOrEmpty();
+    }
+
     /// <summary>Прогоняет middleware с делегатом, выбрасывающим <paramref name="exception"/>, и разбирает ответ.</summary>
     private static async Task<(int StatusCode, string? ContentType, JsonDocument Body)> InvokeAsync(
         Exception exception, string path = "/events")

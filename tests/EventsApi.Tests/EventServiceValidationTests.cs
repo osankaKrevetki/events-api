@@ -182,4 +182,37 @@ public class EventServiceValidationTests
         // Assert
         act.Should().Throw<ArgumentNullException>();
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Create_TotalSeatsNotPositive_ThrowsValidationException(int totalSeats)
+    {
+        // Arrange
+        var service = new EventService();
+        var newEvent = TestEventData.MakeEvent(totalSeats: totalSeats);
+
+        // Act
+        var act = () => service.Create(newEvent);
+
+        // Assert
+        act.Should().Throw<ValidationException>()
+            .WithMessage("*TotalSeats*");
+    }
+
+    [Fact]
+    public void Update_ChangedTotalSeats_PreservesBookedSeats()
+    {
+        // Arrange
+        var service = new EventService();
+        var created = service.Create(TestEventData.MakeEvent(totalSeats: 5));
+        service.TryReserveSeats(created.Id);
+
+        // Act — расширяем зал до 10 мест при одном занятом
+        var updated = service.Update(created.Id, TestEventData.MakeEvent(totalSeats: 10));
+
+        // Assert
+        updated.TotalSeats.Should().Be(10);
+        updated.AvailableSeats.Should().Be(9);
+    }
 }

@@ -18,6 +18,12 @@ public static class EventValidation
     /// <summary>Сообщение о дате окончания не позже даты начала.</summary>
     public const string EndBeforeStartMessage = "Дата окончания (EndAt) должна быть позже даты начала (StartAt).";
 
+    /// <summary>Сообщение о некорректном количестве мест.</summary>
+    public const string TotalSeatsInvalidMessage = "Общее количество мест (TotalSeats) должно быть больше нуля.";
+
+    /// <summary>Общее количество мест должно быть положительным числом.</summary>
+    public static bool IsValidTotalSeats(int totalSeats) => totalSeats > 0;
+
     /// <summary>
     /// Проверяет название: не пустое после обрезки пробелов и не длиннее <see cref="TitleMaxLength"/>.
     /// </summary>

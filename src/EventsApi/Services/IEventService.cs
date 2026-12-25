@@ -35,4 +35,19 @@ public interface IEventService
     /// <summary>Удаляет мероприятие.</summary>
     /// <exception cref="NotFoundException">Мероприятие не найдено.</exception>
     void Delete(Guid id);
+
+    /// <summary>
+    /// Атомарно резервирует <paramref name="count"/> мест: под замком проверяет свободные места
+    /// и сохраняет событие с уменьшенным AvailableSeats.
+    /// </summary>
+    /// <returns><c>true</c>, если места зарезервированы; <c>false</c>, если свободных мест недостаточно.</returns>
+    /// <exception cref="NotFoundException">Мероприятие не найдено.</exception>
+    bool TryReserveSeats(Guid eventId, int count = 1);
+
+    /// <summary>
+    /// Атомарно возвращает <paramref name="count"/> мест в пул события
+    /// (например, при отклонении брони).
+    /// </summary>
+    /// <exception cref="NotFoundException">Мероприятие не найдено.</exception>
+    void ReleaseSeats(Guid eventId, int count = 1);
 }

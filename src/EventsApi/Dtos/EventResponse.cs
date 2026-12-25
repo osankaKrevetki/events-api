@@ -19,4 +19,10 @@ public record EventResponse
 
     /// <summary>Дата и время окончания.</summary>
     public required DateTime EndAt { get; init; }
+
+    /// <summary>Общее количество мест.</summary>
+    public int TotalSeats { get; init; }
+
+    /// <summary>Текущее количество свободных мест.</summary>
+    public int AvailableSeats { get; init; }
 }

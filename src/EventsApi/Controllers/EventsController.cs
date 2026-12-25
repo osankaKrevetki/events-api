@@ -76,11 +76,12 @@ public class EventsController : ControllerBase
 
     /// <summary>
     /// Создать бронь на мероприятие. Быстрый ответ: 202 Accepted со ссылкой на ресурс брони в Location;
-    /// сама обработка выполняется фоновым сервисом.
+    /// сама обработка выполняется фоновым сервисом. Если свободных мест нет — 409 Conflict.
     /// </summary>
     [HttpPost("{id:guid}/book")]
     [ProducesResponseType(typeof(BookingResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<AcceptedAtActionResult> Book(Guid id)
     {
         var booking = await _bookingService.CreateBookingAsync(id);
