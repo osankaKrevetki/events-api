@@ -25,13 +25,18 @@ Swagger UI — по адресу http://localhost:5140/swagger
 
 ## Тесты
 
-Юнит-тесты написаны на xUnit + FluentAssertions и покрывают:
+Юнит-тесты написаны на xUnit + FluentAssertions и работают с EF Core InMemory-провайдером
+(`Microsoft.EntityFrameworkCore.InMemory`) — реальная база не нужна. Каждый тест получает
+уникальную InMemory-базу, конкурентные запросы — собственный scope со своим DbContext.
+
+Покрывают:
 
 - бизнес-логику `EventService` (CRUD-операции, фильтрация, пагинация, неуспешные сценарии);
 - глобальный обработчик исключений `ExceptionHandlingMiddleware` (статус-коды, content-type, состав тела Problem Details);
-- `BookingService` (создание и получение броней, смена статуса, бронирование несуществующего или удалённого мероприятия);
-- модель `Booking` (переходы Pending → Confirmed / Rejected);
-- фоновый сервис `BookingBackgroundService` (подтверждение Pending-броней и корректная остановка).
+- `BookingService` (создание и получение броней, смена статуса, бронирование несуществующего мероприятия, исчерпание мест);
+- конкурентное создание броней (20 запросов на 5 мест — ровно 5 успешных);
+- модель `Booking` (переходы Pending → Confirmed / Rejected) и места события;
+- фоновый сервис `BookingBackgroundService` (подтверждение, пропавшая бронь, параллельная обработка, остановка).
 
 ```bash
 dotnet test
@@ -44,19 +49,20 @@ src/EventsApi/
 ├── Background/    # BookingBackgroundService — фоновая обработка Pending-броней
 ├── Controllers/   # EventsController и BookingsController — тонкие эндпоинты,
 │                  # только вызовы сервисов
+├── DataAccess/    # AppDbContext и Fluent-конфигурации таблиц (Configurations)
 ├── Dtos/          # EventRequest (+ валидация), EventResponse, EventQuery,
 │                  # PaginatedResult, BookingResponse, маппинг
-├── Exceptions/    # NotFoundException и ValidationException для сервиса
+├── Exceptions/    # NotFoundException, ValidationException, NoAvailableSeatsException
 ├── Middleware/    # ExceptionHandlingMiddleware — глобальная обработка ошибок
 ├── Models/        # Доменные модели Event, EventValidation, Booking, BookingStatus
 ├── Services/      # IEventService/EventService, IBookingService/BookingService
-└── Program.cs     # Регистрация зависимостей (DI), Swagger, обработка ошибок
-tests/EventsApi.Tests/  # Юнит-тесты (xUnit)
+└── Program.cs     # DI, EF Core + Npgsql, EnsureCreated, Swagger, обработка ошибок
+tests/EventsApi.Tests/  # Юнит-тесты (xUnit, EF Core InMemory)
 ```
 
-`EventService` зарегистрирован как **Singleton**: список мероприятий хранится в самом сервисе
-и должен жить всё время работы приложения. Доступ к списку синхронизирован, так как
-singleton используется параллельными запросами.
+Данные хранятся в PostgreSQL через EF Core. Сервисы (`EventService`, `BookingService`)
+— **scoped**, как и их зависимость `AppDbContext`; фоновый сервис получает контексты
+через `IServiceScopeFactory`, создавая отдельный scope на каждую обрабатываемую бронь.
 
 ## API
 
@@ -168,7 +174,8 @@ GET /events?title=dotnet&from=2026-02-01T00:00:00&to=2026-02-28T23:59:59&page=1&
 Бронь создаётся в статусе `Pending` и не может быть создана для несуществующего
 или удалённого мероприятия (404). При создании брони атомарно резервируется одно
 место; если свободных мест нет — `409 Conflict` (`NoAvailableSeatsException`).
-При отклонении брони место возвращается в пул. Данные хранятся в памяти приложения.
+При отклонении брони место возвращается в пул. При удалении мероприятия его брони
+удаляются вместе с ним (каскад по внешнему ключу).
 
 ### Паттерн «быстрый ответ + отложенная обработка»
 
@@ -190,17 +197,19 @@ Location: /bookings/9537f2d0-ffd2-4c42-aff6-5af0ac325a71
 ```
 
 Дальнейшую обработку выполняет `BookingBackgroundService` (на базе `BackgroundService`,
-зарегистрирован через `AddHostedService`):
+зарегистрирован через `AddHostedService`). Фоновый сервис — синглтон, а DbContext — scoped,
+поэтому воркер получает зависимости через `IServiceScopeFactory`: один scope на выборку
+идентификаторов Pending-броней и отдельный scope на каждую бронь — каждая задача
+работает со своим экземпляром контекста.
 
 1. не реже двух раз в секунду опрашивает хранилище на наличие броней в статусе `Pending`;
-2. запускает обработку всех отобранных броней параллельно (`Task.WhenAll` по списку задач);
+2. запускает обработку всех отобранных броней параллельно (`Task.WhenAll`);
 3. для каждой выполняет искусственную задержку 2 секунды — имитацию обращения
-   к внешней системе бронирования; задержки выполняются до захвата семафора
-   и потому не сериализуются;
+   к внешней системе бронирования;
 4. переводит бронь в статус `Confirmed` и заполняет `processedAt`;
-   если мероприятие удалено к моменту обработки — в статус `Rejected`
-   (без возврата места — событие уже не существует); при непредвиденной ошибке —
-   в `Rejected` с возвратом зарезервированного места в пул;
+   если бронь исчезла (событие удалено по каскаду) или произошла непредвиденная
+   ошибка — ошибка логируется, бронь отклоняется с возвратом места в пул, если
+   событие ещё существует; воркер продолжает обрабатывать остальные брони;
 5. результат виден по `GET /bookings/{id}`.
 
 Смена статуса возможна только из `Pending`: повторная обработка уже обработанной брони
@@ -212,12 +221,13 @@ Location: /bookings/9537f2d0-ffd2-4c42-aff6-5af0ac325a71
 
 | Примитив             | Где                                       | Что защищает                                                                       |
 |----------------------|-------------------------------------------|------------------------------------------------------------------------------------|
-| `lock (_bookingLock)`| `BookingService.CreateBookingAsync` / `RejectBookingAsync` | критическую секцию «проверка свободных мест + резервирование + создание брони» (и симметричное освобождение) — исключает овербукинг при конкурентных запросах |
-| `lock (_lock)`       | `EventService`, `BookingService`          | внутренние списки мероприятий и броней                                              |
-| `SemaphoreSlim(1,1)` | `BookingBackgroundService`                | запись в хранилища из параллельных задач обработки: асинхронный аналог `lock`, который можно использовать с `await` |
+| static `SemaphoreSlim(1,1)` | `BookingService.CreateBookingAsync` / `RejectBookingAsync` | критическую секцию «резервирование места + создание брони» (и симметричное освобождение) — **основная защита от овербукинга**. Static: сервис scoped, а синхронизировать нужно все его экземпляры |
+| `IServiceScopeFactory` | `BookingBackgroundService`              | изоляция scoped-зависимостей в синглтоне: каждая задача обработки получает свой DbContext и параллельные задачи не делят состояние |
 
-`lock` нельзя применять с `await` внутри заблокированного блока — поэтому для
-асинхронной секции фоновой обработки используется `SemaphoreSlim`.
+`SemaphoreSlim` вместо `lock` — внутри критической секции есть `await`
+(EF-запросы и `SaveChangesAsync`), а `lock` нельзя использовать с `await`.
+Атомарность секции подкреплена тем, что один `SaveChangesAsync` сохраняет
+и новую бронь, и уменьшенное `AvailableSeats` события.
 Атомарное резервирование места инкапсулировано в `EventService.TryReserveSeats`
 (под собственным замком сервиса), а `BookingService` оркестрирует пару
 «резерв + создание брони» под `_bookingLock`. Чтение в `GetBookingByIdAsync`
