@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace EventsApi.DataAccess.Configurations;
 
 /// <summary>
-/// Маппинг брони в таблицу bookings; статус хранится строкой.
+/// Маппинг брони в таблицу bookings; статус хранится строкой, колонки — в snake_case.
 /// </summary>
 internal sealed class BookingConfiguration : IEntityTypeConfiguration<Booking>
 {
@@ -14,21 +14,30 @@ internal sealed class BookingConfiguration : IEntityTypeConfiguration<Booking>
         builder.ToTable("bookings");
 
         builder.HasKey(b => b.Id);
-        builder.Property(b => b.Id).ValueGeneratedNever();
+        builder.Property(b => b.Id)
+            .HasColumnName("id")
+            .ValueGeneratedNever();
+
+        builder.Property(b => b.EventId)
+            .HasColumnName("event_id");
 
         builder.Property(b => b.Status)
+            .HasColumnName("status")
             .HasConversion<string>()
             .HasMaxLength(16);
 
-        builder.Property(b => b.EventId);
-        builder.Property(b => b.CreatedAt);
-        builder.Property(b => b.ProcessedAt);
+        builder.Property(b => b.CreatedAt)
+            .HasColumnName("created_at");
+
+        builder.Property(b => b.ProcessedAt)
+            .HasColumnName("processed_at");
 
         // Каскад: брони удаляются вместе с мероприятием (FK ON DELETE CASCADE).
         // Проверка существования события в фоновом сервисе остаётся защитой от гонок
         // (событие может быть удалено в момент обработки брони).
         builder.HasOne(b => b.Event)
             .WithMany(e => e.Bookings)
-            .HasForeignKey(b => b.EventId);
+            .HasForeignKey(b => b.EventId)
+            .HasConstraintName("fk_bookings_event_id_events_id");
     }
 }

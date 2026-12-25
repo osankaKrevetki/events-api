@@ -6,8 +6,9 @@ namespace EventsApi.DataAccess;
 /// <summary>
 /// Контекст базы данных: DbSet мероприятий и броней.
 /// Маппинг сущностей в таблицы настраивается конфигурациями из сборки — см. Configurations.
+/// Реализует IUnitOfWork: сервисы фиксируют изменения через интерфейс, не касаясь DbContext.
 /// </summary>
-public sealed class AppDbContext : DbContext
+public sealed class AppDbContext : DbContext, IUnitOfWork
 {
     /// <summary>Создаёт контекст с настройками подключения.</summary>
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
@@ -20,6 +21,7 @@ public sealed class AppDbContext : DbContext
     /// <summary>Брони.</summary>
     public DbSet<Booking> Bookings => Set<Booking>();
 
+    /// <inheritdoc />
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);
