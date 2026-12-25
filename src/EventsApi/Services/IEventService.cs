@@ -14,15 +14,15 @@ public interface IEventService
     /// Фильтры применяются только если переданы и объединяются по логическому И.
     /// </summary>
     /// <exception cref="ValidationException">Некорректные параметры пагинации.</exception>
-    PaginatedResult<Event> GetEvents(EventQuery query);
+    Task<PaginatedResult<Event>> GetEventsAsync(EventQuery query, CancellationToken cancellationToken = default);
 
     /// <summary>Возвращает мероприятие по идентификатору.</summary>
     /// <exception cref="NotFoundException">Мероприятие не найдено.</exception>
-    Event GetById(Guid id);
+    Task<Event> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
 
     /// <summary>Создаёт мероприятие.</summary>
     /// <exception cref="ValidationException">Некорректные данные мероприятия.</exception>
-    Event Create(Event newEvent);
+    Task<Event> CreateAsync(Event newEvent, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Полностью обновляет мероприятие
@@ -30,24 +30,23 @@ public interface IEventService
     /// <returns>Обновленное мероприятие</returns>
     /// <exception cref="NotFoundException">Мероприятие не найдено.</exception>
     /// <exception cref="ValidationException">Некорректные данные мероприятия.</exception>
-    Event Update(Guid id, Event updatedEvent);
+    Task<Event> UpdateAsync(Guid id, Event updatedEvent, CancellationToken cancellationToken = default);
 
     /// <summary>Удаляет мероприятие.</summary>
     /// <exception cref="NotFoundException">Мероприятие не найдено.</exception>
-    void Delete(Guid id);
+    Task DeleteAsync(Guid id, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Атомарно резервирует <paramref name="count"/> мест: под замком проверяет свободные места
-    /// и сохраняет событие с уменьшенным AvailableSeats.
+    /// Атомарно резервирует <paramref name="count"/> мест мероприятия.
     /// </summary>
     /// <returns><c>true</c>, если места зарезервированы; <c>false</c>, если свободных мест недостаточно.</returns>
     /// <exception cref="NotFoundException">Мероприятие не найдено.</exception>
-    bool TryReserveSeats(Guid eventId, int count = 1);
+    Task<bool> TryReserveSeatsAsync(Guid eventId, int count = 1, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Атомарно возвращает <paramref name="count"/> мест в пул события
+    /// Атомарно возвращает <paramref name="count"/> мест в пул мероприятия
     /// (например, при отклонении брони).
     /// </summary>
     /// <exception cref="NotFoundException">Мероприятие не найдено.</exception>
-    void ReleaseSeats(Guid eventId, int count = 1);
+    Task ReleaseSeatsAsync(Guid eventId, int count = 1, CancellationToken cancellationToken = default);
 }

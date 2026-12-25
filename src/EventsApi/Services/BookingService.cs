@@ -1,150 +1,137 @@
+using EventsApi.DataAccess;
 using EventsApi.Exceptions;
 using EventsApi.Models;
+using Microsoft.EntityFrameworkCore;
 
 namespace EventsApi.Services;
 
 /// <summary>
-/// Реализация IBookingService с хранением броней в памяти приложения.
-/// Бронь можно создать только для существующего мероприятия: отсутствие мероприятия
-/// приводит к NotFoundException (404 на уровне API). Время создания и обработки
-/// берётся из TimeProvider, чтобы тесты могли подставлять фиксированное время.
+/// Реализация IBookingService поверх AppDbContext. Бронь можно создать только для
+/// существующего мероприятия; место резервируется в критической секции, что исключает
+/// овербукинг при конкурентных запросах. Время создания и обработки берётся из TimeProvider.
 /// </summary>
 public class BookingService : IBookingService
 {
-    private readonly IEventService _eventService;
-    private readonly TimeProvider _timeProvider;
-    private readonly List<Booking> _bookings = new();
-    private readonly object _lock = new();
-
     /// <summary>
-    /// Замок критической секции «проверка свободных мест + резервирование + создание брони»
-    /// и симметричного освобождения места при отклонении: в любой момент времени только
-    /// один поток проходит через пару «проверка + изменение», что исключает овербукинг.
+    /// Критическая секция «резервирование места + создание брони» и симметричное
+    /// «отклонение + возврат места». Static: сервис scoped, а синхронизировать нужно
+    /// все экземпляры (в том числе параллельные scope из фонового сервиса и тестов).
+    /// SemaphoreSlim вместо lock — внутри секции есть await (EF-запросы и SaveChangesAsync).
     /// </summary>
-    private readonly object _bookingLock = new();
+    private static readonly SemaphoreSlim BookingLock = new(1, 1);
 
-    /// <summary>Создаёт сервис броней поверх сервиса мероприятий.</summary>
-    public BookingService(IEventService eventService, TimeProvider timeProvider)
+    private readonly AppDbContext _context;
+    private readonly TimeProvider _timeProvider;
+
+    /// <summary>Создаёт сервис броней поверх контекста базы данных.</summary>
+    public BookingService(AppDbContext context, TimeProvider timeProvider)
     {
-        _eventService = eventService;
+        _context = context;
         _timeProvider = timeProvider;
     }
 
     /// <inheritdoc />
-    public Task<Booking> CreateBookingAsync(Guid eventId, CancellationToken cancellationToken = default)
+    public async Task<Booking> CreateBookingAsync(Guid eventId, CancellationToken cancellationToken = default)
     {
-        lock (_bookingLock)
+        await BookingLock.WaitAsync(cancellationToken);
+        try
         {
-            // Критическая секция: проверка и резервирование места (GetById бросает
-            // NotFoundException для отсутствующего события) и создание брони — атомарны.
-            _eventService.GetById(eventId);
+            var existingEvent = await _context.Events
+                .FirstOrDefaultAsync(e => e.Id == eventId, cancellationToken)
+                ?? throw new NotFoundException($"Мероприятие с id '{eventId}' не найдено.");
 
-            if (!_eventService.TryReserveSeats(eventId))
+            if (!existingEvent.TryReserveSeats())
             {
                 throw new NoAvailableSeatsException();
             }
 
             var booking = Booking.CreatePending(eventId, _timeProvider.GetUtcNow().UtcDateTime);
+            _context.Bookings.Add(booking);
 
-            lock (_lock)
-            {
-                _bookings.Add(booking);
-            }
+            // Один SaveChangesAsync сохраняет и новую бронь, и уменьшенное
+            // AvailableSeats события — оба объекта отслеживаются одним контекстом.
+            await _context.SaveChangesAsync(cancellationToken);
 
-            return Task.FromResult(booking);
+            return booking;
         }
-    }
-
-    /// <inheritdoc />
-    public Task<Booking> GetBookingByIdAsync(Guid bookingId, CancellationToken cancellationToken = default)
-    {
-        lock (_lock)
+        finally
         {
-            var booking = _bookings.FirstOrDefault(b => b.Id == bookingId)
-                ?? throw new NotFoundException($"Бронь с id '{bookingId}' не найдена.");
-
-            return Task.FromResult(booking);
+            BookingLock.Release();
         }
     }
 
     /// <inheritdoc />
-    public Task<IReadOnlyCollection<Booking>> GetPendingBookingsAsync(
+    public async Task<Booking> GetBookingByIdAsync(
+        Guid bookingId, CancellationToken cancellationToken = default)
+    {
+        var booking = await _context.Bookings.AsNoTracking()
+            .FirstOrDefaultAsync(b => b.Id == bookingId, cancellationToken);
+
+        return booking ?? throw new NotFoundException($"Бронь с id '{bookingId}' не найдена.");
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyCollection<Booking>> GetPendingBookingsAsync(
         CancellationToken cancellationToken = default)
     {
-        lock (_lock)
-        {
-            var pending = _bookings.Where(b => b.Status == BookingStatus.Pending).ToList();
+        var pending = await _context.Bookings.AsNoTracking()
+            .Where(b => b.Status == BookingStatus.Pending)
+            .ToListAsync(cancellationToken);
 
-            return Task.FromResult<IReadOnlyCollection<Booking>>(pending);
+        return pending;
+    }
+
+    /// <inheritdoc />
+    public async Task ConfirmBookingAsync(Guid bookingId, CancellationToken cancellationToken = default)
+    {
+        var booking = await GetTrackedBookingAsync(bookingId, cancellationToken);
+
+        // Уже обработанная бронь пропускается: фоновый сервис мог подобрать её повторно.
+        if (booking.Status == BookingStatus.Pending)
+        {
+            booking.Confirm(_timeProvider.GetUtcNow().UtcDateTime);
+            await _context.SaveChangesAsync(cancellationToken);
         }
     }
 
     /// <inheritdoc />
-    public Task ConfirmBookingAsync(Guid bookingId, CancellationToken cancellationToken = default) =>
-        ProcessAsync(bookingId, booking => booking.Confirm(UtcNow()));
-
-    /// <inheritdoc />
-    public Task RejectBookingAsync(Guid bookingId, CancellationToken cancellationToken = default)
+    public async Task RejectBookingAsync(Guid bookingId, CancellationToken cancellationToken = default)
     {
-        Guid eventId;
-
-        lock (_bookingLock)
+        await BookingLock.WaitAsync(cancellationToken);
+        try
         {
-            lock (_lock)
+            var booking = await GetTrackedBookingAsync(bookingId, cancellationToken);
+
+            if (booking.Status != BookingStatus.Pending)
             {
-                var index = _bookings.FindIndex(b => b.Id == bookingId);
-                if (index < 0)
-                {
-                    throw new NotFoundException($"Бронь с id '{bookingId}' не найдена.");
-                }
-
-                if (_bookings[index].Status != BookingStatus.Pending)
-                {
-                    return Task.CompletedTask;
-                }
-
-                eventId = _bookings[index].EventId;
-                _bookings[index] = _bookings[index].Reject(UtcNow());
+                return;
             }
+
+            booking.Reject(_timeProvider.GetUtcNow().UtcDateTime);
 
             // Зарезервированное место возвращается в пул, если событие ещё существует.
-            try
-            {
-                _eventService.ReleaseSeats(eventId);
-            }
-            catch (NotFoundException)
-            {
-                // Событие удалено — возвращать нечего.
-            }
-        }
+            var existingEvent = await _context.Events
+                .FirstOrDefaultAsync(e => e.Id == booking.EventId, cancellationToken);
 
-        return Task.CompletedTask;
+            if (existingEvent is not null)
+            {
+                existingEvent.ReleaseSeats();
+            }
+
+            await _context.SaveChangesAsync(cancellationToken);
+        }
+        finally
+        {
+            BookingLock.Release();
+        }
     }
 
-    private DateTime UtcNow() => _timeProvider.GetUtcNow().UtcDateTime;
-
-    /// <summary>
-    /// Меняет статус брони. Уже обработанная бронь (не Pending) пропускается без изменений:
-    /// фоновый сервис мог подобрать её повторно, пока результат первой обработки не был виден.
-    /// </summary>
-    private Task ProcessAsync(Guid bookingId, Func<Booking, Booking> process)
+    private async Task<Booking> GetTrackedBookingAsync(
+        Guid bookingId, CancellationToken cancellationToken)
     {
-        lock (_lock)
-        {
-            var index = _bookings.FindIndex(b => b.Id == bookingId);
-            if (index < 0)
-            {
-                throw new NotFoundException($"Бронь с id '{bookingId}' не найдена.");
-            }
+        var booking = await _context.Bookings
+            .FirstOrDefaultAsync(b => b.Id == bookingId, cancellationToken);
 
-            if (_bookings[index].Status != BookingStatus.Pending)
-            {
-                return Task.CompletedTask;
-            }
-
-            _bookings[index] = process(_bookings[index]);
-        }
-
-        return Task.CompletedTask;
+        return booking ?? throw new NotFoundException($"Бронь с id '{bookingId}' не найдена.");
     }
 }
