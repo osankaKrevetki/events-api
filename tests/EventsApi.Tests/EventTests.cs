@@ -5,13 +5,13 @@ using Xunit;
 namespace EventsApi.Tests;
 
 /// <summary>
-/// Тесты мест события: резервирование и освобождение не меняют личность события
-/// и не ломают инвариант AvailableSeats ≤ TotalSeats.
+/// Тесты мест события: резервирование и освобождение держат инвариант
+/// AvailableSeats ≤ TotalSeats и работают на самой сущности.
 /// </summary>
 public class EventTests
 {
     [Fact]
-    public void TryReserveSeats_EnoughSeats_ReturnsEventWithDecreasedAvailableSeats()
+    public void TryReserveSeats_EnoughSeats_DecreasesAvailableSeats()
     {
         // Arrange
         var @event = TestEventData.MakeEvent(totalSeats: 5);
@@ -20,10 +20,9 @@ public class EventTests
         var reserved = @event.TryReserveSeats();
 
         // Assert
-        reserved.Should().NotBeNull();
-        reserved!.AvailableSeats.Should().Be(4);
-        reserved.TotalSeats.Should().Be(5);
-        reserved.Id.Should().Be(@event.Id);
+        reserved.Should().BeTrue();
+        @event.AvailableSeats.Should().Be(4);
+        @event.TotalSeats.Should().Be(5);
     }
 
     [Fact]
@@ -36,34 +35,37 @@ public class EventTests
         var reserved = @event.TryReserveSeats(3);
 
         // Assert
-        reserved!.AvailableSeats.Should().Be(2);
+        reserved.Should().BeTrue();
+        @event.AvailableSeats.Should().Be(2);
     }
 
     [Fact]
-    public void TryReserveSeats_NotEnoughSeats_ReturnsNull()
+    public void TryReserveSeats_NotEnoughSeats_ReturnsFalse()
     {
         // Arrange
-        var @event = TestEventData.MakeEvent(totalSeats: 1).TryReserveSeats()!;
+        var @event = TestEventData.MakeEvent(totalSeats: 1);
+        @event.TryReserveSeats();
 
         // Act
         var reserved = @event.TryReserveSeats();
 
         // Assert
-        reserved.Should().BeNull();
+        reserved.Should().BeFalse();
     }
 
     [Fact]
     public void ReleaseSeats_RestoresAvailableSeats()
     {
         // Arrange
-        var @event = TestEventData.MakeEvent(totalSeats: 5).TryReserveSeats()!;
+        var @event = TestEventData.MakeEvent(totalSeats: 5);
+        @event.TryReserveSeats();
 
         // Act
-        var released = @event.ReleaseSeats();
+        @event.ReleaseSeats();
 
         // Assert
-        released.AvailableSeats.Should().Be(5);
-        released.TotalSeats.Should().Be(5);
+        @event.AvailableSeats.Should().Be(5);
+        @event.TotalSeats.Should().Be(5);
     }
 
     [Fact]
@@ -73,9 +75,9 @@ public class EventTests
         var @event = TestEventData.MakeEvent(totalSeats: 5);
 
         // Act
-        var released = @event.ReleaseSeats(10);
+        @event.ReleaseSeats(10);
 
         // Assert
-        released.AvailableSeats.Should().Be(5);
+        @event.AvailableSeats.Should().Be(5);
     }
 }

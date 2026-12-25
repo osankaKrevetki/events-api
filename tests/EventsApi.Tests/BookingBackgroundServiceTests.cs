@@ -2,6 +2,7 @@ using EventsApi.Background;
 using EventsApi.Models;
 using EventsApi.Services;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -14,10 +15,10 @@ public class BookingBackgroundServiceTests
 {
     private static readonly TimeSpan TestProcessingDelay = TimeSpan.FromMilliseconds(20);
 
-    private static BookingBackgroundService CreateWorker(
-        BookingService bookings, EventService events) => new(
-        bookings,
-        events,
+    private static readonly TimeSpan SlowProcessingDelay = TimeSpan.FromMilliseconds(300);
+
+    private static BookingBackgroundService CreateWorker(TestScope test) => new(
+        test.Provider.GetRequiredService<IServiceScopeFactory>(),
         NullLogger<BookingBackgroundService>.Instance,
         TestProcessingDelay);
 
@@ -25,13 +26,14 @@ public class BookingBackgroundServiceTests
     public async Task ExecuteAsync_ConfirmsPendingBookingWithProcessedAt()
     {
         // Arrange
-        var (bookings, events, eventId) = BookingTestData.CreateWithEvent();
-        var created = await bookings.CreateBookingAsync(eventId);
-        var worker = CreateWorker(bookings, events);
+        using var test = new TestScope();
+        var eventId = (await test.Events.CreateAsync(TestEventData.MakeEvent())).Id;
+        var created = await test.Bookings.CreateBookingAsync(eventId);
+        var worker = CreateWorker(test);
 
         // Act
         await worker.StartAsync(CancellationToken.None);
-        var processed = await WaitUntilProcessedAsync(bookings, created.Id);
+        var processed = await WaitUntilProcessedAsync(test, created.Id);
         await worker.StopAsync(CancellationToken.None);
 
         // Assert
@@ -40,53 +42,70 @@ public class BookingBackgroundServiceTests
     }
 
     [Fact]
-    public async Task ExecuteAsync_EventDeletedBeforeProcessing_RejectsBooking()
+    public async Task ExecuteAsync_BookingVanishedDuringProcessing_WorkerContinues()
     {
         // Arrange
-        var (bookings, events, eventId) = BookingTestData.CreateWithEvent();
-        var created = await bookings.CreateBookingAsync(eventId);
-        events.Delete(eventId);
-        var worker = CreateWorker(bookings, events);
+        // Бронь подобрана в работу, но исчезла до обработки (событие удалено вместе
+        // с бронью по каскаду): воркер логирует ошибку и обрабатывает остальные брони.
+        using var test = new TestScope();
+        var doomedEventId = (await test.Events.CreateAsync(TestEventData.MakeEvent())).Id;
+        var doomed = await test.Bookings.CreateBookingAsync(doomedEventId);
+
+        var healthyEventId = (await test.Events.CreateAsync(
+            TestEventData.MakeEvent("Здоровое мероприятие"))).Id;
+        var healthy = await test.Bookings.CreateBookingAsync(healthyEventId);
+
+        var worker = new BookingBackgroundService(
+            test.Provider.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<BookingBackgroundService>.Instance,
+            SlowProcessingDelay);
 
         // Act
         await worker.StartAsync(CancellationToken.None);
-        var processed = await WaitUntilProcessedAsync(bookings, created.Id);
+        await Task.Delay(100); // воркер успевает подобрать обе брони в работу
+        await test.Events.DeleteAsync(doomedEventId);
+
+        var processed = await WaitUntilProcessedAsync(test, healthy.Id);
         await worker.StopAsync(CancellationToken.None);
 
         // Assert
-        processed.Status.Should().Be(BookingStatus.Rejected);
-        processed.ProcessedAt.Should().NotBeNull();
+        processed.Status.Should().Be(BookingStatus.Confirmed);
+        var act = () => test.Bookings.GetBookingByIdAsync(doomed.Id);
+        await act.Should().ThrowAsync<Exceptions.NotFoundException>();
     }
 
     [Fact]
     public async Task ExecuteAsync_MultipleBookings_ProcessesAllInParallel()
     {
         // Arrange
-        // Четыре брони обрабатываются параллельно (до 3 одновременно),
+        // Четыре брони обрабатываются параллельно (каждая в своём scope),
         // поэтому все уходят из Pending в пределах контрольного времени.
-        var (bookings, events, eventId) = BookingTestData.CreateWithEvent();
+        using var test = new TestScope();
+        var eventId = (await test.Events.CreateAsync(
+            TestEventData.MakeEvent(totalSeats: 10))).Id;
+
         var ids = new List<Guid>();
 
         for (var i = 0; i < 4; i++)
         {
-            ids.Add((await bookings.CreateBookingAsync(eventId)).Id);
+            ids.Add((await test.Bookings.CreateBookingAsync(eventId)).Id);
         }
 
-        var worker = CreateWorker(bookings, events);
+        var worker = CreateWorker(test);
 
         // Act
         await worker.StartAsync(CancellationToken.None);
 
         foreach (var id in ids)
         {
-            var processed = await WaitUntilProcessedAsync(bookings, id);
+            var processed = await WaitUntilProcessedAsync(test, id);
             processed.Status.Should().Be(BookingStatus.Confirmed);
         }
 
         await worker.StopAsync(CancellationToken.None);
 
         // Assert
-        var pending = await bookings.GetPendingBookingsAsync();
+        var pending = await test.Bookings.GetPendingBookingsAsync();
         pending.Should().BeEmpty();
     }
 
@@ -94,9 +113,10 @@ public class BookingBackgroundServiceTests
     public async Task StopAsync_StopsWorkerGracefully()
     {
         // Arrange
-        var (bookings, events, eventId) = BookingTestData.CreateWithEvent();
-        await bookings.CreateBookingAsync(eventId);
-        var worker = CreateWorker(bookings, events);
+        using var test = new TestScope();
+        var eventId = (await test.Events.CreateAsync(TestEventData.MakeEvent())).Id;
+        await test.Bookings.CreateBookingAsync(eventId);
+        var worker = CreateWorker(test);
 
         // Act
         await worker.StartAsync(CancellationToken.None);
@@ -108,13 +128,13 @@ public class BookingBackgroundServiceTests
     }
 
     /// <summary>Ждёт ухода брони из статуса Pending, опрашивая сервис, не дольше 5 секунд.</summary>
-    private static async Task<Booking> WaitUntilProcessedAsync(IBookingService bookings, Guid bookingId)
+    private static async Task<Booking> WaitUntilProcessedAsync(TestScope test, Guid bookingId)
     {
         var deadline = DateTime.UtcNow.AddSeconds(5);
 
         while (DateTime.UtcNow < deadline)
         {
-            var booking = await bookings.GetBookingByIdAsync(bookingId);
+            var booking = await test.Bookings.GetBookingByIdAsync(bookingId);
             if (booking.Status != BookingStatus.Pending)
             {
                 return booking;

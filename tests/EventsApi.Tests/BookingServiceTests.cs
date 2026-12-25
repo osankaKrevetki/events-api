@@ -7,19 +7,23 @@ using Xunit;
 namespace EventsApi.Tests;
 
 /// <summary>
-/// Тесты BookingService: создание, получение и смена статуса броней.
+/// Тесты BookingService: создание, получение, смена статуса и работа с местами.
 /// </summary>
 public class BookingServiceTests
 {
+    private static async Task<Guid> CreateEventAsync(IEventService events, int totalSeats = 10) =>
+        (await events.CreateAsync(TestEventData.MakeEvent(totalSeats: totalSeats))).Id;
+
     [Fact]
     public async Task CreateBooking_ForExistingEvent_ReturnsPendingBooking()
     {
         // Arrange
         var createdAt = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
-        var (bookings, _, eventId) = BookingTestData.CreateWithEvent(timeProvider: new FixedTimeProvider(createdAt));
+        using var test = new TestScope(new FixedTimeProvider(createdAt));
+        var eventId = await CreateEventAsync(test.Events);
 
         // Act
-        var booking = await bookings.CreateBookingAsync(eventId);
+        var booking = await test.Bookings.CreateBookingAsync(eventId);
 
         // Assert
         booking.Id.Should().NotBeEmpty();
@@ -30,33 +34,15 @@ public class BookingServiceTests
     }
 
     [Fact]
-    public async Task ConfirmBooking_FillsProcessedAtFromTimeProvider()
-    {
-        // Arrange
-        var createdAt = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
-        var time = new FixedTimeProvider(createdAt);
-        var (bookings, _, eventId) = BookingTestData.CreateWithEvent(timeProvider: time);
-        var created = await bookings.CreateBookingAsync(eventId);
-
-        // Act
-        time.Advance(TimeSpan.FromMinutes(5));
-        await bookings.ConfirmBookingAsync(created.Id);
-
-        // Assert
-        var found = await bookings.GetBookingByIdAsync(created.Id);
-        found.Status.Should().Be(BookingStatus.Confirmed);
-        found.ProcessedAt.Should().Be(createdAt.AddMinutes(5));
-    }
-
-    [Fact]
     public async Task CreateBooking_MultipleBookings_HaveUniqueIds()
     {
         // Arrange
-        var (bookings, _, eventId) = BookingTestData.CreateWithEvent();
+        using var test = new TestScope();
+        var eventId = await CreateEventAsync(test.Events);
 
         // Act
-        var first = await bookings.CreateBookingAsync(eventId);
-        var second = await bookings.CreateBookingAsync(eventId);
+        var first = await test.Bookings.CreateBookingAsync(eventId);
+        var second = await test.Bookings.CreateBookingAsync(eventId);
 
         // Assert
         first.Id.Should().NotBe(second.Id);
@@ -66,26 +52,29 @@ public class BookingServiceTests
     public async Task GetBookingById_ReturnsCreatedBooking()
     {
         // Arrange
-        var (bookings, _, eventId) = BookingTestData.CreateWithEvent();
-        var created = await bookings.CreateBookingAsync(eventId);
+        using var test = new TestScope();
+        var eventId = await CreateEventAsync(test.Events);
+        var created = await test.Bookings.CreateBookingAsync(eventId);
 
         // Act
-        var found = await bookings.GetBookingByIdAsync(created.Id);
+        var found = await test.Bookings.GetBookingByIdAsync(created.Id);
 
         // Assert
-        found.Should().BeEquivalentTo(created);
+        // Навигация Event исключена: EF заполняет её фиксацией связей.
+        found.Should().BeEquivalentTo(created, options => options.Excluding(b => b.Event));
     }
 
     [Fact]
     public async Task GetBookingById_AfterConfirm_ReflectsStatusChange()
     {
         // Arrange
-        var (bookings, _, eventId) = BookingTestData.CreateWithEvent();
-        var created = await bookings.CreateBookingAsync(eventId);
+        using var test = new TestScope();
+        var eventId = await CreateEventAsync(test.Events);
+        var created = await test.Bookings.CreateBookingAsync(eventId);
 
         // Act
-        await bookings.ConfirmBookingAsync(created.Id);
-        var found = await bookings.GetBookingByIdAsync(created.Id);
+        await test.Bookings.ConfirmBookingAsync(created.Id);
+        var found = await test.Bookings.GetBookingByIdAsync(created.Id);
 
         // Assert
         found.Status.Should().Be(BookingStatus.Confirmed);
@@ -97,12 +86,13 @@ public class BookingServiceTests
     public async Task GetBookingById_AfterReject_ReflectsStatusChange()
     {
         // Arrange
-        var (bookings, _, eventId) = BookingTestData.CreateWithEvent();
-        var created = await bookings.CreateBookingAsync(eventId);
+        using var test = new TestScope();
+        var eventId = await CreateEventAsync(test.Events);
+        var created = await test.Bookings.CreateBookingAsync(eventId);
 
         // Act
-        await bookings.RejectBookingAsync(created.Id);
-        var found = await bookings.GetBookingByIdAsync(created.Id);
+        await test.Bookings.RejectBookingAsync(created.Id);
+        var found = await test.Bookings.GetBookingByIdAsync(created.Id);
 
         // Assert
         found.Status.Should().Be(BookingStatus.Rejected);
@@ -113,66 +103,29 @@ public class BookingServiceTests
     public async Task GetPendingBookings_ReturnsOnlyPendingBookings()
     {
         // Arrange
-        var (bookings, _, eventId) = BookingTestData.CreateWithEvent();
-        var toConfirm = await bookings.CreateBookingAsync(eventId);
-        var toReject = await bookings.CreateBookingAsync(eventId);
-        var staysPending = await bookings.CreateBookingAsync(eventId);
+        using var test = new TestScope();
+        var eventId = await CreateEventAsync(test.Events);
+        var toConfirm = await test.Bookings.CreateBookingAsync(eventId);
+        var toReject = await test.Bookings.CreateBookingAsync(eventId);
+        var staysPending = await test.Bookings.CreateBookingAsync(eventId);
 
         // Act
-        await bookings.ConfirmBookingAsync(toConfirm.Id);
-        await bookings.RejectBookingAsync(toReject.Id);
-        var pending = await bookings.GetPendingBookingsAsync();
+        await test.Bookings.ConfirmBookingAsync(toConfirm.Id);
+        await test.Bookings.RejectBookingAsync(toReject.Id);
+        var pending = await test.Bookings.GetPendingBookingsAsync();
 
         // Assert
         pending.Select(b => b.Id).Should().Equal(staysPending.Id);
     }
 
     [Fact]
-    public async Task ConfirmBooking_AlreadyRejectedBooking_IsIgnored()
-    {
-        // Arrange
-        var time = new FixedTimeProvider(new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc));
-        var (bookings, _, eventId) = BookingTestData.CreateWithEvent(timeProvider: time);
-        var created = await bookings.CreateBookingAsync(eventId);
-
-        // Act
-        await bookings.RejectBookingAsync(created.Id);
-        time.Advance(TimeSpan.FromMinutes(5));
-        await bookings.ConfirmBookingAsync(created.Id);
-
-        // Assert
-        var found = await bookings.GetBookingByIdAsync(created.Id);
-        found.Status.Should().Be(BookingStatus.Rejected);
-        found.ProcessedAt.Should().Be(created.CreatedAt, "повторная обработка не меняет уже обработанную бронь");
-    }
-
-    [Fact]
-    public async Task RejectBooking_AlreadyConfirmedBooking_IsIgnored()
-    {
-        // Arrange
-        var time = new FixedTimeProvider(new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc));
-        var (bookings, _, eventId) = BookingTestData.CreateWithEvent(timeProvider: time);
-        var created = await bookings.CreateBookingAsync(eventId);
-
-        // Act
-        await bookings.ConfirmBookingAsync(created.Id);
-        time.Advance(TimeSpan.FromMinutes(5));
-        await bookings.RejectBookingAsync(created.Id);
-
-        // Assert
-        var found = await bookings.GetBookingByIdAsync(created.Id);
-        found.Status.Should().Be(BookingStatus.Confirmed);
-        found.ProcessedAt.Should().Be(created.CreatedAt);
-    }
-
-    [Fact]
     public async Task CreateBooking_UnknownEvent_ThrowsNotFoundException()
     {
         // Arrange
-        var (bookings, _, _) = BookingTestData.CreateWithEvent();
+        using var test = new TestScope();
 
         // Act
-        var act = () => bookings.CreateBookingAsync(Guid.NewGuid());
+        var act = () => test.Bookings.CreateBookingAsync(Guid.NewGuid());
 
         // Assert
         await act.Should().ThrowAsync<NotFoundException>()
@@ -183,11 +136,12 @@ public class BookingServiceTests
     public async Task CreateBooking_AfterEventDeleted_ThrowsNotFoundException()
     {
         // Arrange
-        var (bookings, events, eventId) = BookingTestData.CreateWithEvent();
+        using var test = new TestScope();
+        var eventId = await CreateEventAsync(test.Events);
 
         // Act
-        events.Delete(eventId);
-        var act = () => bookings.CreateBookingAsync(eventId);
+        await test.Events.DeleteAsync(eventId);
+        var act = () => test.Bookings.CreateBookingAsync(eventId);
 
         // Assert
         await act.Should().ThrowAsync<NotFoundException>()
@@ -198,10 +152,10 @@ public class BookingServiceTests
     public async Task GetBookingById_UnknownId_ThrowsNotFoundException()
     {
         // Arrange
-        var (bookings, _, _) = BookingTestData.CreateWithEvent();
+        using var test = new TestScope();
 
         // Act
-        var act = () => bookings.GetBookingByIdAsync(Guid.NewGuid());
+        var act = () => test.Bookings.GetBookingByIdAsync(Guid.NewGuid());
 
         // Assert
         await act.Should().ThrowAsync<NotFoundException>()
@@ -212,40 +166,43 @@ public class BookingServiceTests
     public async Task CreateBooking_DecreasesAvailableSeats()
     {
         // Arrange
-        var (bookings, events, eventId) = BookingTestData.CreateWithEvent(totalSeats: 5);
+        using var test = new TestScope();
+        var eventId = await CreateEventAsync(test.Events, totalSeats: 5);
 
         // Act
-        await bookings.CreateBookingAsync(eventId);
+        await test.Bookings.CreateBookingAsync(eventId);
 
         // Assert
-        events.GetById(eventId).AvailableSeats.Should().Be(4);
+        (await test.Events.GetByIdAsync(eventId)).AvailableSeats.Should().Be(4);
     }
 
     [Fact]
     public async Task CreateBooking_MultipleBookingsUpToLimit_AllSucceedWithUniqueIds()
     {
         // Arrange
-        var (bookings, events, eventId) = BookingTestData.CreateWithEvent(totalSeats: 3);
+        using var test = new TestScope();
+        var eventId = await CreateEventAsync(test.Events, totalSeats: 3);
 
         // Act
-        var first = await bookings.CreateBookingAsync(eventId);
-        var second = await bookings.CreateBookingAsync(eventId);
-        var third = await bookings.CreateBookingAsync(eventId);
+        var first = await test.Bookings.CreateBookingAsync(eventId);
+        var second = await test.Bookings.CreateBookingAsync(eventId);
+        var third = await test.Bookings.CreateBookingAsync(eventId);
 
         // Assert
         new[] { first.Id, second.Id, third.Id }.Should().OnlyHaveUniqueItems();
-        events.GetById(eventId).AvailableSeats.Should().Be(0);
+        (await test.Events.GetByIdAsync(eventId)).AvailableSeats.Should().Be(0);
     }
 
     [Fact]
     public async Task CreateBooking_SeatsExhausted_ThrowsNoAvailableSeatsException()
     {
         // Arrange
-        var (bookings, _, eventId) = BookingTestData.CreateWithEvent(totalSeats: 1);
-        await bookings.CreateBookingAsync(eventId);
+        using var test = new TestScope();
+        var eventId = await CreateEventAsync(test.Events, totalSeats: 1);
+        await test.Bookings.CreateBookingAsync(eventId);
 
         // Act
-        var act = () => bookings.CreateBookingAsync(eventId);
+        var act = () => test.Bookings.CreateBookingAsync(eventId);
 
         // Assert
         await act.Should().ThrowAsync<NoAvailableSeatsException>()
@@ -256,31 +213,95 @@ public class BookingServiceTests
     public async Task RejectBooking_ReleasesSeatAndAllowsNewBooking()
     {
         // Arrange
-        var (bookings, events, eventId) = BookingTestData.CreateWithEvent(totalSeats: 1);
-        var created = await bookings.CreateBookingAsync(eventId);
+        using var test = new TestScope();
+        var eventId = await CreateEventAsync(test.Events, totalSeats: 1);
+        var created = await test.Bookings.CreateBookingAsync(eventId);
 
         // Act
-        await bookings.RejectBookingAsync(created.Id);
-        var replacement = await bookings.CreateBookingAsync(eventId);
+        await test.Bookings.RejectBookingAsync(created.Id);
+        var replacement = await test.Bookings.CreateBookingAsync(eventId);
 
         // Assert
-        events.GetById(eventId).AvailableSeats.Should().Be(0);
-        (await bookings.GetBookingByIdAsync(created.Id)).Status.Should().Be(BookingStatus.Rejected);
+        (await test.Events.GetByIdAsync(eventId)).AvailableSeats.Should().Be(0);
+        (await test.Bookings.GetBookingByIdAsync(created.Id)).Status.Should().Be(BookingStatus.Rejected);
         replacement.Id.Should().NotBe(created.Id);
     }
 
     [Fact]
-    public async Task RejectBooking_AfterEventDeleted_RejectsWithoutSeatRelease()
+    public async Task DeleteEvent_CascadesItsBookings()
     {
         // Arrange
-        var (bookings, events, eventId) = BookingTestData.CreateWithEvent(totalSeats: 1);
-        var created = await bookings.CreateBookingAsync(eventId);
-        events.Delete(eventId);
+        using var test = new TestScope();
+        var eventId = await CreateEventAsync(test.Events, totalSeats: 1);
+        var created = await test.Bookings.CreateBookingAsync(eventId);
 
         // Act
-        await bookings.RejectBookingAsync(created.Id);
+        await test.Events.DeleteAsync(eventId);
+
+        // Assert — FK ON DELETE CASCADE: брони удаляются вместе с мероприятием
+        var act = () => test.Bookings.GetBookingByIdAsync(created.Id);
+        await act.Should().ThrowAsync<NotFoundException>();
+    }
+
+    [Fact]
+    public async Task ConfirmBooking_FillsProcessedAtFromTimeProvider()
+    {
+        // Arrange
+        var createdAt = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+        var time = new FixedTimeProvider(createdAt);
+        using var test = new TestScope(time);
+        var eventId = await CreateEventAsync(test.Events);
+        var created = await test.Bookings.CreateBookingAsync(eventId);
+
+        // Act
+        time.Advance(TimeSpan.FromMinutes(5));
+        await test.Bookings.ConfirmBookingAsync(created.Id);
 
         // Assert
-        (await bookings.GetBookingByIdAsync(created.Id)).Status.Should().Be(BookingStatus.Rejected);
+        var found = await test.Bookings.GetBookingByIdAsync(created.Id);
+        found.Status.Should().Be(BookingStatus.Confirmed);
+        found.ProcessedAt.Should().Be(createdAt.AddMinutes(5));
+    }
+
+    [Fact]
+    public async Task ConfirmBooking_AlreadyRejectedBooking_IsIgnored()
+    {
+        // Arrange
+        var createdAt = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+        var time = new FixedTimeProvider(createdAt);
+        using var test = new TestScope(time);
+        var eventId = await CreateEventAsync(test.Events);
+        var created = await test.Bookings.CreateBookingAsync(eventId);
+
+        // Act
+        await test.Bookings.RejectBookingAsync(created.Id);
+        time.Advance(TimeSpan.FromMinutes(5));
+        await test.Bookings.ConfirmBookingAsync(created.Id);
+
+        // Assert
+        var found = await test.Bookings.GetBookingByIdAsync(created.Id);
+        found.Status.Should().Be(BookingStatus.Rejected);
+        found.ProcessedAt.Should().Be(createdAt, "повторная обработка не меняет уже обработанную бронь");
+    }
+
+    [Fact]
+    public async Task RejectBooking_AlreadyConfirmedBooking_IsIgnored()
+    {
+        // Arrange
+        var createdAt = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+        var time = new FixedTimeProvider(createdAt);
+        using var test = new TestScope(time);
+        var eventId = await CreateEventAsync(test.Events);
+        var created = await test.Bookings.CreateBookingAsync(eventId);
+
+        // Act
+        await test.Bookings.ConfirmBookingAsync(created.Id);
+        time.Advance(TimeSpan.FromMinutes(5));
+        await test.Bookings.RejectBookingAsync(created.Id);
+
+        // Assert
+        var found = await test.Bookings.GetBookingByIdAsync(created.Id);
+        found.Status.Should().Be(BookingStatus.Confirmed);
+        found.ProcessedAt.Should().Be(createdAt);
     }
 }

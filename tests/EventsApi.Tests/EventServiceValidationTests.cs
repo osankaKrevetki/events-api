@@ -9,146 +9,168 @@ namespace EventsApi.Tests;
 /// <summary>
 /// Неуспешные сценарии: отсутствующие мероприятия, некорректные данные и параметры пагинации.
 /// </summary>
-public class EventServiceValidationTests
+public class EventServiceValidationTests : IDisposable
 {
-    [Fact]
-    public void GetById_UnknownId_ThrowsNotFoundException()
-    {
-        // Arrange
-        var service = new EventService();
+    private readonly TestScope _test = new();
 
-        // Act
-        var act = () => service.GetById(Guid.NewGuid());
+    private IEventService Service => _test.Events;
+
+    public void Dispose() => _test.Dispose();
+
+    [Fact]
+    public async Task GetById_UnknownId_ThrowsNotFoundException()
+    {
+        // Arrange / Act
+        var act = () => Service.GetByIdAsync(Guid.NewGuid());
 
         // Assert
-        act.Should().Throw<NotFoundException>()
+        await act.Should().ThrowAsync<NotFoundException>()
             .WithMessage("*не найдено*");
     }
 
     [Fact]
-    public void Update_UnknownId_ThrowsNotFoundException()
+    public async Task Update_UnknownId_ThrowsNotFoundException()
     {
-        // Arrange
-        var service = new EventService();
-
-        // Act
-        var act = () => service.Update(Guid.NewGuid(), TestEventData.MakeEvent());
+        // Arrange / Act
+        var act = () => Service.UpdateAsync(Guid.NewGuid(), TestEventData.MakeEvent());
 
         // Assert
-        act.Should().Throw<NotFoundException>()
+        await act.Should().ThrowAsync<NotFoundException>()
             .WithMessage("*не найдено*");
     }
 
     [Fact]
-    public void Delete_UnknownId_ThrowsNotFoundException()
+    public async Task Delete_UnknownId_ThrowsNotFoundException()
     {
-        // Arrange
-        var service = new EventService();
-
-        // Act
-        var act = () => service.Delete(Guid.NewGuid());
+        // Arrange / Act
+        var act = () => Service.DeleteAsync(Guid.NewGuid());
 
         // Assert
-        act.Should().Throw<NotFoundException>()
+        await act.Should().ThrowAsync<NotFoundException>()
             .WithMessage("*не найдено*");
     }
 
     [Fact]
-    public void Create_EndAtBeforeStartAt_ThrowsValidationException()
+    public async Task Create_EndAtBeforeStartAt_ThrowsValidationException()
     {
         // Arrange
-        var service = new EventService();
         var newEvent = TestEventData.MakeEvent(
             start: TestEventData.Feb1,
             end: TestEventData.Jan10);
 
         // Act
-        var act = () => service.Create(newEvent);
+        var act = () => Service.CreateAsync(newEvent);
 
         // Assert
-        act.Should().Throw<ValidationException>()
+        await act.Should().ThrowAsync<ValidationException>()
             .WithMessage("*дата окончания*");
     }
 
     [Fact]
-    public void Create_EndAtEqualToStartAt_ThrowsValidationException()
+    public async Task Create_EndAtEqualToStartAt_ThrowsValidationException()
     {
         // Arrange
-        var service = new EventService();
         var newEvent = TestEventData.MakeEvent(
             start: TestEventData.Feb1,
             end: TestEventData.Feb1);
 
         // Act
-        var act = () => service.Create(newEvent);
+        var act = () => Service.CreateAsync(newEvent);
 
         // Assert
-        act.Should().Throw<ValidationException>()
+        await act.Should().ThrowAsync<ValidationException>()
             .WithMessage("*дата окончания*");
     }
 
     [Fact]
-    public void Update_EndAtBeforeStartAt_ThrowsValidationException()
+    public async Task Update_EndAtBeforeStartAt_ThrowsValidationException()
     {
         // Arrange
-        var service = new EventService();
-        var created = service.Create(TestEventData.DotNetConf());
+        var created = await Service.CreateAsync(TestEventData.DotNetConf());
         var updated = TestEventData.MakeEvent(
             start: TestEventData.Mar5,
             end: TestEventData.Feb1);
 
         // Act
-        var act = () => service.Update(created.Id, updated);
+        var act = () => Service.UpdateAsync(created.Id, updated);
 
         // Assert
-        act.Should().Throw<ValidationException>()
+        await act.Should().ThrowAsync<ValidationException>()
             .WithMessage("*дата окончания*");
     }
 
     [Theory]
     [InlineData("")]
     [InlineData("   ")]
-    public void Create_EmptyOrWhitespaceTitle_ThrowsValidationException(string title)
+    public async Task Create_EmptyOrWhitespaceTitle_ThrowsValidationException(string title)
     {
         // Arrange
-        var service = new EventService();
         var newEvent = TestEventData.MakeEvent(title);
 
         // Act
-        var act = () => service.Create(newEvent);
+        var act = () => Service.CreateAsync(newEvent);
 
         // Assert
-        act.Should().Throw<ValidationException>()
+        await act.Should().ThrowAsync<ValidationException>()
             .WithMessage("*название*");
     }
 
     [Fact]
-    public void Create_TitleLongerThanMax_ThrowsValidationException()
+    public async Task Create_TitleLongerThanMax_ThrowsValidationException()
     {
         // Arrange
-        var service = new EventService();
         var newEvent = TestEventData.MakeEvent(new string('а', 201));
 
         // Act
-        var act = () => service.Create(newEvent);
+        var act = () => Service.CreateAsync(newEvent);
 
         // Assert
-        act.Should().Throw<ValidationException>()
+        await act.Should().ThrowAsync<ValidationException>()
             .WithMessage("*200*");
     }
 
-    [Fact]
-    public void GetEvents_PageLessThanOne_ThrowsValidationException()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task Create_TotalSeatsNotPositive_ThrowsValidationException(int totalSeats)
     {
         // Arrange
-        var service = new EventService();
+        var newEvent = TestEventData.MakeEvent(totalSeats: totalSeats);
+
+        // Act
+        var act = () => Service.CreateAsync(newEvent);
+
+        // Assert
+        await act.Should().ThrowAsync<ValidationException>()
+            .WithMessage("*TotalSeats*");
+    }
+
+    [Fact]
+    public async Task Update_ChangedTotalSeats_PreservesBookedSeats()
+    {
+        // Arrange
+        var created = await Service.CreateAsync(TestEventData.MakeEvent(totalSeats: 5));
+        await Service.TryReserveSeatsAsync(created.Id);
+
+        // Act — расширяем зал до 10 мест при одном занятом
+        var updated = await Service.UpdateAsync(created.Id, TestEventData.MakeEvent(totalSeats: 10));
+
+        // Assert
+        updated.TotalSeats.Should().Be(10);
+        updated.AvailableSeats.Should().Be(9);
+    }
+
+    [Fact]
+    public async Task GetEvents_PageLessThanOne_ThrowsValidationException()
+    {
+        // Arrange
         var query = TestEventData.Page(page: 0);
 
         // Act
-        var act = () => service.GetEvents(query);
+        var act = () => Service.GetEventsAsync(query);
 
         // Assert
-        act.Should().Throw<ValidationException>()
+        await act.Should().ThrowAsync<ValidationException>()
             .WithMessage("*page*");
     }
 
@@ -156,63 +178,26 @@ public class EventServiceValidationTests
     [InlineData(0)]
     [InlineData(-1)]
     [InlineData(101)]
-    public void GetEvents_PageSizeOutOfRange_ThrowsValidationException(int pageSize)
+    public async Task GetEvents_PageSizeOutOfRange_ThrowsValidationException(int pageSize)
     {
         // Arrange
-        var service = new EventService();
         var query = TestEventData.Page(pageSize: pageSize);
 
         // Act
-        var act = () => service.GetEvents(query);
+        var act = () => Service.GetEventsAsync(query);
 
         // Assert
-        act.Should().Throw<ValidationException>()
+        await act.Should().ThrowAsync<ValidationException>()
             .WithMessage("*pageSize*");
     }
 
     [Fact]
-    public void GetEvents_NullQuery_ThrowsArgumentNullException()
+    public async Task GetEvents_NullQuery_ThrowsArgumentNullException()
     {
-        // Arrange
-        var service = new EventService();
-
-        // Act
-        var act = () => service.GetEvents(null!);
+        // Arrange / Act
+        var act = () => Service.GetEventsAsync(null!);
 
         // Assert
-        act.Should().Throw<ArgumentNullException>();
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    public void Create_TotalSeatsNotPositive_ThrowsValidationException(int totalSeats)
-    {
-        // Arrange
-        var service = new EventService();
-        var newEvent = TestEventData.MakeEvent(totalSeats: totalSeats);
-
-        // Act
-        var act = () => service.Create(newEvent);
-
-        // Assert
-        act.Should().Throw<ValidationException>()
-            .WithMessage("*TotalSeats*");
-    }
-
-    [Fact]
-    public void Update_ChangedTotalSeats_PreservesBookedSeats()
-    {
-        // Arrange
-        var service = new EventService();
-        var created = service.Create(TestEventData.MakeEvent(totalSeats: 5));
-        service.TryReserveSeats(created.Id);
-
-        // Act — расширяем зал до 10 мест при одном занятом
-        var updated = service.Update(created.Id, TestEventData.MakeEvent(totalSeats: 10));
-
-        // Assert
-        updated.TotalSeats.Should().Be(10);
-        updated.AvailableSeats.Should().Be(9);
+        await act.Should().ThrowAsync<ArgumentNullException>();
     }
 }

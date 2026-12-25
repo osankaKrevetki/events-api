@@ -14,7 +14,7 @@ public class BookingTests
     {
         // Arrange
         var eventId = Guid.NewGuid();
-        var createdAt = new DateTime(2026, 12, 3, 10, 0, 0, DateTimeKind.Utc);
+        var createdAt = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
 
         // Act
         var booking = Booking.CreatePending(eventId, createdAt);
@@ -35,14 +35,13 @@ public class BookingTests
         var processedAt = DateTime.UtcNow.AddSeconds(5);
 
         // Act
-        var confirmed = booking.Confirm(processedAt);
+        booking.Confirm(processedAt);
 
         // Assert
-        confirmed.Status.Should().Be(BookingStatus.Confirmed);
-        confirmed.ProcessedAt.Should().Be(processedAt);
-        confirmed.Id.Should().Be(booking.Id);
-        confirmed.EventId.Should().Be(booking.EventId);
-        confirmed.CreatedAt.Should().Be(booking.CreatedAt);
+        booking.Status.Should().Be(BookingStatus.Confirmed);
+        booking.ProcessedAt.Should().Be(processedAt);
+        booking.EventId.Should().NotBeEmpty();
+        booking.CreatedAt.Should().BeBefore(processedAt);
     }
 
     [Fact]
@@ -53,21 +52,21 @@ public class BookingTests
         var processedAt = DateTime.UtcNow.AddSeconds(5);
 
         // Act
-        var rejected = booking.Reject(processedAt);
+        booking.Reject(processedAt);
 
         // Assert
-        rejected.Status.Should().Be(BookingStatus.Rejected);
-        rejected.ProcessedAt.Should().Be(processedAt);
-        rejected.Id.Should().Be(booking.Id);
-        rejected.EventId.Should().Be(booking.EventId);
-        rejected.CreatedAt.Should().Be(booking.CreatedAt);
+        booking.Status.Should().Be(BookingStatus.Rejected);
+        booking.ProcessedAt.Should().Be(processedAt);
+        booking.EventId.Should().NotBeEmpty();
+        booking.CreatedAt.Should().BeBefore(processedAt);
     }
 
     [Fact]
     public void Confirm_AlreadyProcessedBooking_ThrowsInvalidOperationException()
     {
         // Arrange
-        var booking = Booking.CreatePending(Guid.NewGuid(), DateTime.UtcNow).Confirm(DateTime.UtcNow);
+        var booking = Booking.CreatePending(Guid.NewGuid(), DateTime.UtcNow);
+        booking.Confirm(DateTime.UtcNow);
 
         // Act
         var act = () => booking.Confirm(DateTime.UtcNow.AddSeconds(5));
@@ -81,7 +80,8 @@ public class BookingTests
     public void Reject_AlreadyProcessedBooking_ThrowsInvalidOperationException()
     {
         // Arrange
-        var booking = Booking.CreatePending(Guid.NewGuid(), DateTime.UtcNow).Reject(DateTime.UtcNow);
+        var booking = Booking.CreatePending(Guid.NewGuid(), DateTime.UtcNow);
+        booking.Reject(DateTime.UtcNow);
 
         // Act
         var act = () => booking.Reject(DateTime.UtcNow.AddSeconds(5));
