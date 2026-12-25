@@ -34,7 +34,7 @@ public class EventsController : ControllerBase
     [HttpGet]
     [ProducesResponseType(typeof(PaginatedResult<EventResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
-    public ActionResult<PaginatedResult<EventResponse>> GetAll(
+    public async Task<ActionResult<PaginatedResult<EventResponse>>> GetAll(
         [FromQuery] string? title = null,
         [FromQuery] DateTime? from = null,
         [FromQuery] DateTime? to = null,
@@ -50,7 +50,7 @@ public class EventsController : ControllerBase
             PageSize = pageSize
         };
 
-        var result = _eventService.GetEvents(query);
+        var result = await _eventService.GetEventsAsync(query);
         return Ok(result.Map(e => e.ToResponse()));
     }
 
@@ -58,9 +58,10 @@ public class EventsController : ControllerBase
     [HttpGet("{id:guid}")]
     [ProducesResponseType(typeof(EventResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
-    public ActionResult<EventResponse> GetById(Guid id)
+    public async Task<ActionResult<EventResponse>> GetById(Guid id)
     {
-        return Ok(_eventService.GetById(id).ToResponse());
+        var found = await _eventService.GetByIdAsync(id);
+        return Ok(found.ToResponse());
     }
 
     /// <summary>Создать мероприятие.</summary>
@@ -68,9 +69,9 @@ public class EventsController : ControllerBase
     [Consumes("application/json")]
     [ProducesResponseType(typeof(EventResponse), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
-    public ActionResult<EventResponse> Create([FromBody] EventRequest request)
+    public async Task<ActionResult<EventResponse>> Create([FromBody] EventRequest request)
     {
-        var created = _eventService.Create(request.ToModel());
+        var created = await _eventService.CreateAsync(request.ToModel());
         return CreatedAtAction(nameof(GetById), new { id = created.Id }, created.ToResponse());
     }
 
@@ -99,9 +100,9 @@ public class EventsController : ControllerBase
     [ProducesResponseType(typeof(EventResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
-    public ActionResult<EventResponse> Update(Guid id, [FromBody] EventRequest request)
+    public async Task<ActionResult<EventResponse>> Update(Guid id, [FromBody] EventRequest request)
     {
-        var updated = _eventService.Update(id, request.ToModel());
+        var updated = await _eventService.UpdateAsync(id, request.ToModel());
         return Ok(updated.ToResponse());
     }
 
@@ -109,9 +110,9 @@ public class EventsController : ControllerBase
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
-    public IActionResult Delete(Guid id)
+    public async Task<IActionResult> Delete(Guid id)
     {
-        _eventService.Delete(id);
+        await _eventService.DeleteAsync(id);
         return NoContent();
     }
 }

@@ -8,15 +8,13 @@ namespace EventsApi.Dtos;
 public static class EventMappings
 {
     /// <summary>Собирает доменную модель из запроса на создание или обновление.</summary>
-    public static Event ToModel(this EventRequest request) => new()
-    {
-        Title = request.Title!.Trim(),
-        Description = request.Description,
-        StartAt = request.StartAt!.Value,
-        EndAt = request.EndAt!.Value,
-        TotalSeats = request.TotalSeats!.Value,
-        AvailableSeats = request.TotalSeats!.Value
-    };
+    public static Event ToModel(this EventRequest request) =>
+        Event.Create(
+            request.Title!.Trim(),
+            EventValidation.AsUtc(request.StartAt!.Value),
+            EventValidation.AsUtc(request.EndAt!.Value),
+            request.TotalSeats!.Value,
+            request.Description);
 
     /// <summary>Собирает ответ API из доменной модели.</summary>
     public static EventResponse ToResponse(this Event model) => new()

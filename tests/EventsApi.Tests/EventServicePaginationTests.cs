@@ -1,4 +1,3 @@
-using EventsApi.Dtos;
 using EventsApi.Services;
 using FluentAssertions;
 using Xunit;
@@ -8,16 +7,24 @@ namespace EventsApi.Tests;
 /// <summary>
 /// Пагинация мероприятий в GetEvents.
 /// </summary>
-public class EventServicePaginationTests
+public class EventServicePaginationTests : IDisposable
 {
+    private static readonly DateTime Start = new(2026, 1, 1, 10, 0, 0);
+
+    private readonly TestScope _test = new();
+
+    private IEventService Service => _test.Events;
+
+    public void Dispose() => _test.Dispose();
+
     [Fact]
-    public void DefaultPagination_ReturnsFirstTenEventsOrderedByStart()
+    public async Task DefaultPagination_ReturnsFirstTenEventsOrderedByStart()
     {
         // Arrange
-        var service = TestEventData.ServiceWithEvents(25);
+        await SeedEventsAsync(25);
 
         // Act
-        var result = service.GetEvents(new EventQuery());
+        var result = await Service.GetEventsAsync(new Dtos.EventQuery());
 
         // Assert
         result.Page.Should().Be(1);
@@ -29,13 +36,13 @@ public class EventServicePaginationTests
     }
 
     [Fact]
-    public void SecondPage_ReturnsNextTenEvents()
+    public async Task SecondPage_ReturnsNextTenEvents()
     {
         // Arrange
-        var service = TestEventData.ServiceWithEvents(25);
+        await SeedEventsAsync(25);
 
         // Act
-        var result = service.GetEvents(TestEventData.Page(page: 2));
+        var result = await Service.GetEventsAsync(TestEventData.Page(page: 2));
 
         // Assert
         result.Page.Should().Be(2);
@@ -44,13 +51,13 @@ public class EventServicePaginationTests
     }
 
     [Fact]
-    public void LastPage_ReturnsRemainingEvents()
+    public async Task LastPage_ReturnsRemainingEvents()
     {
         // Arrange
-        var service = TestEventData.ServiceWithEvents(25);
+        await SeedEventsAsync(25);
 
         // Act
-        var result = service.GetEvents(TestEventData.Page(page: 3));
+        var result = await Service.GetEventsAsync(TestEventData.Page(page: 3));
 
         // Assert
         result.Items.Should().HaveCount(5);
@@ -59,13 +66,13 @@ public class EventServicePaginationTests
     }
 
     [Fact]
-    public void PageBeyondLast_ReturnsEmptyItemsButKeepsTotalCount()
+    public async Task PageBeyondLast_ReturnsEmptyItemsButKeepsTotalCount()
     {
         // Arrange
-        var service = TestEventData.ServiceWithEvents(25);
+        await SeedEventsAsync(25);
 
         // Act
-        var result = service.GetEvents(TestEventData.Page(page: 99));
+        var result = await Service.GetEventsAsync(TestEventData.Page(page: 99));
 
         // Assert
         result.Items.Should().BeEmpty();
@@ -73,13 +80,13 @@ public class EventServicePaginationTests
     }
 
     [Fact]
-    public void PageSize_LimitsItemsOnPage()
+    public async Task PageSize_LimitsItemsOnPage()
     {
         // Arrange
-        var service = TestEventData.ServiceWithEvents(25);
+        await SeedEventsAsync(25);
 
         // Act
-        var result = service.GetEvents(TestEventData.Page(pageSize: 7));
+        var result = await Service.GetEventsAsync(TestEventData.Page(pageSize: 7));
 
         // Assert
         result.Items.Should().HaveCount(7);
@@ -87,15 +94,24 @@ public class EventServicePaginationTests
     }
 
     [Fact]
-    public void Items_AreOrderedByStartDateAscending()
+    public async Task Items_AreOrderedByStartDateAscending()
     {
         // Arrange
-        var service = TestEventData.ServiceWithEvents(25);
+        await SeedEventsAsync(25);
 
         // Act
-        var result = service.GetEvents(TestEventData.Page(pageSize: 25));
+        var result = await Service.GetEventsAsync(TestEventData.Page(pageSize: 25));
 
         // Assert
         result.Items.Should().BeInAscendingOrder(e => e.StartAt);
+    }
+
+    private async Task SeedEventsAsync(int count)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            await Service.CreateAsync(TestEventData.MakeEvent(
+                $"Мероприятие {i + 1:00}", Start.AddDays(i), Start.AddDays(i).AddHours(2)));
+        }
     }
 }

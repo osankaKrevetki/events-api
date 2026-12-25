@@ -1,14 +1,13 @@
 using EventsApi.Exceptions;
-using EventsApi.Models;
 using EventsApi.Services;
 
 namespace EventsApi.Background;
 
 /// <summary>
 /// Фоновая обработка броней: периодически ищет брони в статусе Pending и обрабатывает их
-/// параллельно (Task.WhenAll), имитируя обращение к внешней системе задержкой.
-/// Если мероприятие к моменту обработки удалено или произошла непредвиденная ошибка,
-/// бронь отклоняется, а место возвращается в пул.
+/// параллельно, имитируя обращение к внешней системе задержкой. Если мероприятие к моменту
+/// обработки удалено или произошла непредвиденная ошибка, бронь отклоняется,
+/// а место возвращается в пул.
 /// </summary>
 public class BookingBackgroundService : BackgroundService
 {
@@ -17,29 +16,20 @@ public class BookingBackgroundService : BackgroundService
 
     private static readonly TimeSpan PollingInterval = TimeSpan.FromMilliseconds(500);
 
-    private readonly IBookingService _bookingService;
-    private readonly IEventService _eventService;
+    private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<BookingBackgroundService> _logger;
     private readonly TimeSpan _processingDelay;
-
-    /// <summary>
-    /// Семафор защиты записи в хранилища: асинхронный аналог lock
-    /// (lock нельзя использовать с await внутри заблокированного блока).
-    /// </summary>
-    private readonly SemaphoreSlim _processingSemaphore = new(1, 1);
 
     /// <summary>
     /// Создаёт фоновый сервис. Необязательный <paramref name="processingDelay"/>
     /// переопределяет задержку обработки (используется в тестах).
     /// </summary>
     public BookingBackgroundService(
-        IBookingService bookingService,
-        IEventService eventService,
+        IServiceScopeFactory scopeFactory,
         ILogger<BookingBackgroundService> logger,
         TimeSpan? processingDelay = null)
     {
-        _bookingService = bookingService;
-        _eventService = eventService;
+        _scopeFactory = scopeFactory;
         _logger = logger;
         _processingDelay = processingDelay ?? DefaultProcessingDelay;
     }
@@ -75,51 +65,59 @@ public class BookingBackgroundService : BackgroundService
 
     private async Task ProcessPendingAsync(CancellationToken cancellationToken)
     {
-        var pendingBookings = (await _bookingService.GetPendingBookingsAsync(cancellationToken)).ToList();
+        // DbContext — scoped, поэтому фоновый сервис (синглтон) работает через фабрику scope'ов.
+        var pendingIds = await GetPendingBookingIdsAsync(cancellationToken);
 
-        if (pendingBookings.Count == 0)
+        if (pendingIds.Count == 0)
         {
             return;
         }
 
-        _logger.LogInformation("Обработка {Count} броней параллельно", pendingBookings.Count);
+        _logger.LogInformation("Обработка {Count} броней параллельно", pendingIds.Count);
 
-        // Задержки выполняются параллельно, запись в хранилища сериализуется семафором.
-        var tasks = pendingBookings.Select(booking => ProcessBookingAsync(booking, cancellationToken));
+        // Каждая задача создаёт собственный scope со своим DbContext.
+        var tasks = pendingIds.Select(id => ProcessBookingAsync(id, cancellationToken));
         await Task.WhenAll(tasks);
     }
 
-    private async Task ProcessBookingAsync(Booking booking, CancellationToken cancellationToken)
+    private async Task<List<Guid>> GetPendingBookingIdsAsync(CancellationToken cancellationToken)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var bookingService = scope.ServiceProvider.GetRequiredService<IBookingService>();
+
+        var pending = await bookingService.GetPendingBookingsAsync(cancellationToken);
+
+        return pending.Select(b => b.Id).ToList();
+    }
+
+    private async Task ProcessBookingAsync(Guid bookingId, CancellationToken cancellationToken)
     {
         try
         {
             // Искусственная задержка: имитация обращения к внешней системе бронирования.
-            // Выполняется до захвата семафора, чтобы задержки нескольких броней шли параллельно.
             await Task.Delay(_processingDelay, cancellationToken);
 
-            await _processingSemaphore.WaitAsync(cancellationToken);
-            try
-            {
-                var existingEvent = TryGetEvent(booking.EventId);
+            using var scope = _scopeFactory.CreateScope();
+            var bookingService = scope.ServiceProvider.GetRequiredService<IBookingService>();
+            var eventService = scope.ServiceProvider.GetRequiredService<IEventService>();
 
-                if (existingEvent is null)
-                {
-                    // Бронь отклоняется; место не возвращается, так как событие удалено.
-                    await _bookingService.RejectBookingAsync(booking.Id, cancellationToken);
-                    _logger.LogWarning(
-                        "Бронь {BookingId} отклонена: мероприятие {EventId} удалено до обработки",
-                        booking.Id, booking.EventId);
-                    return;
-                }
+            var booking = await bookingService.GetBookingByIdAsync(bookingId, cancellationToken);
+            var eventExists = await TryGetEventAsync(eventService, booking.EventId, cancellationToken);
 
-                await _bookingService.ConfirmBookingAsync(booking.Id, cancellationToken);
-                _logger.LogInformation("Бронь {BookingId} на мероприятие {EventId} подтверждена",
-                    booking.Id, booking.EventId);
-            }
-            finally
+            if (!eventExists)
             {
-                _processingSemaphore.Release();
+                // Отклонение возвращает бронь в Rejected; место не возвращается,
+                // так как событие удалено.
+                await bookingService.RejectBookingAsync(bookingId, cancellationToken);
+                _logger.LogWarning(
+                    "Бронь {BookingId} отклонена: мероприятие {EventId} удалено до обработки",
+                    bookingId, booking.EventId);
+                return;
             }
+
+            await bookingService.ConfirmBookingAsync(bookingId, cancellationToken);
+            _logger.LogInformation("Бронь {BookingId} на мероприятие {EventId} подтверждена",
+                bookingId, booking.EventId);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -129,30 +127,34 @@ public class BookingBackgroundService : BackgroundService
         {
             _logger.LogError(exception,
                 "Неожиданная ошибка при обработке брони {BookingId}; бронь отклоняется, место возвращается",
-                booking.Id);
+                bookingId);
 
             try
             {
-                // Отклоняем бронь вне семафора: RejectBookingAsync атомарно меняет статус
+                // Отклонение в отдельном scope: RejectBookingAsync атомарно меняет статус
                 // и возвращает зарезервированное место, если событие ещё существует.
-                await _bookingService.RejectBookingAsync(booking.Id, CancellationToken.None);
+                using var scope = _scopeFactory.CreateScope();
+                var bookingService = scope.ServiceProvider.GetRequiredService<IBookingService>();
+                await bookingService.RejectBookingAsync(bookingId, CancellationToken.None);
             }
             catch (Exception rejectException)
             {
-                _logger.LogError(rejectException, "Не удалось отклонить бронь {BookingId}", booking.Id);
+                _logger.LogError(rejectException, "Не удалось отклонить бронь {BookingId}", bookingId);
             }
         }
     }
 
-    private Event? TryGetEvent(Guid eventId)
+    private static async Task<bool> TryGetEventAsync(
+        IEventService eventService, Guid eventId, CancellationToken cancellationToken)
     {
         try
         {
-            return _eventService.GetById(eventId);
+            await eventService.GetByIdAsync(eventId, cancellationToken);
+            return true;
         }
         catch (NotFoundException)
         {
-            return null;
+            return false;
         }
     }
 

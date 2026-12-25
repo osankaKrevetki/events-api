@@ -1,53 +1,82 @@
 namespace EventsApi.Models;
 
 /// <summary>
-/// Мероприятие. Неизменяемая модель: изменения оформляются созданием новой записи (выражение with),
-/// поэтому наружу можно безопасно отдавать ссылки на хранимые объекты.
+/// Мероприятие. Свойства изменяемы — сущность отслеживается EF Core,
+/// а мутации доменными методами сохраняются через SaveChangesAsync.
 /// </summary>
-public record Event
+public class Event
 {
+    /// <summary>Конструктор для материализации сущности EF Core.</summary>
+    private Event()
+    {
+    }
+
     /// <summary>Уникальный идентификатор.</summary>
-    public Guid Id { get; init; }
+    public Guid Id { get; set; }
 
     /// <summary>Название.</summary>
-    public string Title { get; init; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
 
     /// <summary>Описание.</summary>
-    public string? Description { get; init; }
+    public string? Description { get; set; }
 
     /// <summary>Дата и время начала.</summary>
-    public DateTime StartAt { get; init; }
+    public DateTime StartAt { get; set; }
 
     /// <summary>Дата и время окончания.</summary>
-    public DateTime EndAt { get; init; }
+    public DateTime EndAt { get; set; }
 
     /// <summary>Общее количество мест; должно быть больше нуля.</summary>
-    public int TotalSeats { get; init; }
+    public int TotalSeats { get; set; }
 
     /// <summary>Текущее количество свободных мест; при создании равно <see cref="TotalSeats"/>.</summary>
-    public int AvailableSeats { get; init; }
+    public int AvailableSeats { get; set; }
+
+    /// <summary>Брони на мероприятие.</summary>
+    public ICollection<Booking> Bookings { get; set; } = new List<Booking>();
+
+    /// <summary>Создаёт новое мероприятие с уникальным Id и полным пулом мест.</summary>
+    public static Event Create(
+        string title,
+        DateTime startAt,
+        DateTime endAt,
+        int totalSeats,
+        string? description = null) => new()
+        {
+            Id = Guid.NewGuid(),
+            Title = title,
+            Description = description,
+            StartAt = startAt,
+            EndAt = endAt,
+            TotalSeats = totalSeats,
+            AvailableSeats = totalSeats
+        };
 
     /// <summary>
-    /// Резервирует <paramref name="count"/> мест, возвращая событие с уменьшенным
-    /// <see cref="AvailableSeats"/>, или <c>null</c>, если свободных мест недостаточно.
+    /// Резервирует <paramref name="count"/> мест, уменьшая <see cref="AvailableSeats"/>.
     /// </summary>
-    public Event? TryReserveSeats(int count = 1)
+    /// <returns><c>false</c>, если свободных мест недостаточно.</returns>
+    public bool TryReserveSeats(int count = 1)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
 
-        return AvailableSeats >= count
-            ? this with { AvailableSeats = AvailableSeats - count }
-            : null;
+        if (AvailableSeats < count)
+        {
+            return false;
+        }
+
+        AvailableSeats -= count;
+        return true;
     }
 
     /// <summary>
     /// Возвращает <paramref name="count"/> мест в пул (например, при отклонении брони);
     /// <see cref="AvailableSeats"/> не превышает <see cref="TotalSeats"/>.
     /// </summary>
-    public Event ReleaseSeats(int count = 1)
+    public void ReleaseSeats(int count = 1)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
 
-        return this with { AvailableSeats = Math.Min(TotalSeats, AvailableSeats + count) };
+        AvailableSeats = Math.Min(TotalSeats, AvailableSeats + count);
     }
 }
