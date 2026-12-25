@@ -1,20 +1,26 @@
 ﻿# Events API
 
 REST API для управления мероприятиями на ASP.NET Core Web API (.NET 8).
-Данные хранятся в памяти приложения и сбрасываются при перезапуске.
+Данные хранятся в PostgreSQL через Entity Framework Core;
+схема базы данных управляется миграциями EF Core.
 
 ## Требования
 
 - [.NET SDK 8.0](https://dotnet.microsoft.com/download/dotnet/8.0) или новее
+- [Docker](https://www.docker.com/) — для PostgreSQL (запуск и интеграционные тесты)
 
 ## Запуск
 
 ```bash
 git clone <ссылка-на-репозиторий>
 cd <папка-репозитория>
+docker compose up -d       # PostgreSQL из docker-compose.yml
 dotnet build
 dotnet run --project src/EventsApi
 ```
+
+Параметры подключения к базе задаются в конфигурации приложения
+и совпадают с переменными из `docker-compose.yml`.
 
 После запуска API доступно по адресу `http://localhost:5140`,
 Swagger UI — по адресу http://localhost:5140/swagger
@@ -23,13 +29,35 @@ Swagger UI — по адресу http://localhost:5140/swagger
 Для запуска по HTTPS: `dotnet run --project src/EventsApi --launch-profile https`
 (Swagger: https://localhost:7263/swagger).
 
+## Схема БД и миграции
+
+Схема (таблицы `events` и `bookings`, внешний ключ `bookings.event_id → events.id`
+с `ON DELETE CASCADE`) создаётся миграциями EF Core — они применяются автоматически
+при старте приложения через `db.Database.Migrate()`.
+
+Команды для работы с миграциями:
+
+```bash
+# создать новую миграцию после изменения модели/конфигураций
+dotnet ef migrations add <Название> --project src/EventsApi
+
+# список применённых миграций
+dotnet ef migrations list --project src/EventsApi
+
+# откат последней ещё не применённой миграции
+dotnet ef migrations remove --project src/EventsApi
+```
+
+Миграции не совместимы с `EnsureCreated()`: база, созданная через `EnsureCreated`,
+не содержит таблицы истории `__EFMigrationsHistory` — при переходе на миграции
+базу нужно пересоздать (`docker compose down -v`).
+
 ## Тесты
 
-Юнит-тесты написаны на xUnit + FluentAssertions и работают с EF Core InMemory-провайдером
-(`Microsoft.EntityFrameworkCore.InMemory`) — реальная база не нужна. Каждый тест получает
-уникальную InMemory-базу, конкурентные запросы — собственный scope со своим DbContext.
-
-Покрывают:
+**Юнит-тесты** (`tests/EventsApi.Tests`) написаны на xUnit + FluentAssertions и работают
+с EF Core InMemory-провайдером (`Microsoft.EntityFrameworkCore.InMemory`) — реальная база
+не нужна. Каждый тест получает уникальную InMemory-базу, конкурентные запросы — собственный
+scope со своим DbContext. Покрывают:
 
 - бизнес-логику `EventService` (CRUD-операции, фильтрация, пагинация, неуспешные сценарии);
 - глобальный обработчик исключений `ExceptionHandlingMiddleware` (статус-коды, content-type, состав тела Problem Details);
@@ -37,6 +65,18 @@ Swagger UI — по адресу http://localhost:5140/swagger
 - конкурентное создание броней (20 запросов на 5 мест — ровно 5 успешных);
 - модель `Booking` (переходы Pending → Confirmed / Rejected) и места события;
 - фоновый сервис `BookingBackgroundService` (подтверждение, пропавшая бронь, параллельная обработка, остановка).
+
+**Интеграционные тесты** (`tests/EventsApi.IntegrationTests`) поднимают настоящий
+PostgreSQL через Testcontainers (нужен запущенный Docker) и проверяют слой доступа к данным:
+
+- применение миграций: таблицы `events`/`bookings`, типы и ограничения колонок
+  (`title` NOT NULL varchar(200), `status` varchar(16)), внешний ключ
+  `bookings.event_id → events.id` с `ON DELETE CASCADE`;
+- все методы `EventRepository` и `BookingRepository`: чтение, добавление, изменение,
+  удаление, фильтры по названию и датам (включая граничные), пагинация, каскадное удаление.
+
+Каждый тест получает собственную чистую базу со схемой из миграций — тесты
+изолированы и не зависят от порядка запуска.
 
 ```bash
 dotnet test
@@ -49,20 +89,27 @@ src/EventsApi/
 ├── Background/    # BookingBackgroundService — фоновая обработка Pending-броней
 ├── Controllers/   # EventsController и BookingsController — тонкие эндпоинты,
 │                  # только вызовы сервисов
-├── DataAccess/    # AppDbContext и Fluent-конфигурации таблиц (Configurations)
+├── DataAccess/    # AppDbContext, IUnitOfWork и Fluent-конфигурации таблиц
+│   ├── Configurations/
+│   └── Repositories/   # EventRepository и BookingRepository — только доступ к данным
 ├── Dtos/          # EventRequest (+ валидация), EventResponse, EventQuery,
 │                  # PaginatedResult, BookingResponse, маппинг
 ├── Exceptions/    # NotFoundException, ValidationException, NoAvailableSeatsException
 ├── Middleware/    # ExceptionHandlingMiddleware — глобальная обработка ошибок
+├── Migrations/    # Миграции EF Core (InitialCreate)
 ├── Models/        # Доменные модели Event, EventValidation, Booking, BookingStatus
-├── Services/      # IEventService/EventService, IBookingService/BookingService
-└── Program.cs     # DI, EF Core + Npgsql, EnsureCreated, Swagger, обработка ошибок
-tests/EventsApi.Tests/  # Юнит-тесты (xUnit, EF Core InMemory)
+├── Services/      # IEventService/EventService, IBookingService/BookingService —
+│                  # бизнес-логика поверх репозиториев
+└── Program.cs     # DI, EF Core + Npgsql, Migrate() при старте, Swagger, обработка ошибок
+tests/EventsApi.Tests/             # Юнит-тесты (xUnit, EF Core InMemory)
+tests/EventsApi.IntegrationTests/  # Интеграционные тесты (Testcontainers + PostgreSQL)
 ```
 
-Данные хранятся в PostgreSQL через EF Core. Сервисы (`EventService`, `BookingService`)
-— **scoped**, как и их зависимость `AppDbContext`; фоновый сервис получает контексты
-через `IServiceScopeFactory`, создавая отдельный scope на каждую обрабатываемую бронь.
+Данные хранятся в PostgreSQL через EF Core. Доступ к данным инкапсулирован в репозиториях
+(`EventRepository`, `BookingRepository`, **scoped**); сервисы содержат только бизнес-логику
+и фиксируют изменения через `IUnitOfWork` (реализуется `AppDbContext`). Фоновый сервис
+получает scoped-зависимости через `IServiceScopeFactory`, создавая отдельный scope
+на каждую обрабатываемую бронь.
 
 ## API
 
