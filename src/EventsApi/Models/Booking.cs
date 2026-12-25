@@ -1,25 +1,33 @@
 namespace EventsApi.Models;
 
 /// <summary>
-/// Бронь на мероприятие. Неизменяемая модель: смена статуса оформляется созданием новой записи —
-/// методами <see cref="Confirm"/> и <see cref="Reject"/>.
+/// Бронь на мероприятие. Смена статуса возможна только из Pending —
+/// повторная обработка уже обработанной брони запрещена.
 /// </summary>
-public record Booking
+public class Booking
 {
+    /// <summary>Конструктор для материализации сущности EF Core.</summary>
+    private Booking()
+    {
+    }
+
     /// <summary>Уникальный идентификатор брони.</summary>
-    public Guid Id { get; init; }
+    public Guid Id { get; set; }
 
     /// <summary>Идентификатор мероприятия, к которому относится бронь.</summary>
-    public Guid EventId { get; init; }
+    public Guid EventId { get; set; }
 
     /// <summary>Текущий статус брони.</summary>
-    public BookingStatus Status { get; init; }
+    public BookingStatus Status { get; set; }
 
     /// <summary>Дата и время создания брони (UTC).</summary>
-    public DateTime CreatedAt { get; init; }
+    public DateTime CreatedAt { get; set; }
 
     /// <summary>Дата и время обработки брони (UTC); заполнено после смены статуса из Pending.</summary>
-    public DateTime? ProcessedAt { get; init; }
+    public DateTime? ProcessedAt { get; set; }
+
+    /// <summary>Мероприятие, к которому относится бронь.</summary>
+    public Event? Event { get; set; }
 
     /// <summary>Создаёт новую бронь в статусе Pending с уникальным Id.</summary>
     public static Booking CreatePending(Guid eventId, DateTime createdAtUtc) => new()
@@ -31,33 +39,27 @@ public record Booking
     };
 
     /// <summary>
-    /// Возвращает подтверждённую копию брони с заполненным ProcessedAt.
+    /// Переводит бронь в статус Confirmed и заполняет ProcessedAt.
     /// Смена статуса возможна только из Pending.
     /// </summary>
     /// <exception cref="InvalidOperationException">Бронь уже обработана.</exception>
-    public Booking Confirm(DateTime processedAtUtc)
+    public void Confirm(DateTime processedAtUtc)
     {
         ThrowIfAlreadyProcessed();
-        return this with
-        {
-            Status = BookingStatus.Confirmed,
-            ProcessedAt = processedAtUtc
-        };
+        Status = BookingStatus.Confirmed;
+        ProcessedAt = processedAtUtc;
     }
 
     /// <summary>
-    /// Возвращает отклонённую копию брони с заполненным ProcessedAt.
+    /// Переводит бронь в статус Rejected и заполняет ProcessedAt.
     /// Смена статуса возможна только из Pending.
     /// </summary>
     /// <exception cref="InvalidOperationException">Бронь уже обработана.</exception>
-    public Booking Reject(DateTime processedAtUtc)
+    public void Reject(DateTime processedAtUtc)
     {
         ThrowIfAlreadyProcessed();
-        return this with
-        {
-            Status = BookingStatus.Rejected,
-            ProcessedAt = processedAtUtc
-        };
+        Status = BookingStatus.Rejected;
+        ProcessedAt = processedAtUtc;
     }
 
     private void ThrowIfAlreadyProcessed()

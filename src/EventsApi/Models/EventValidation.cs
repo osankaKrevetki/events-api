@@ -47,4 +47,16 @@ public static class EventValidation
 
     /// <summary>Дата окончания должна быть строго позже даты начала.</summary>
     public static bool IsEndAfterStart(DateTime startAt, DateTime endAt) => endAt > startAt;
+
+    /// <summary>
+    /// Приводит дату к UTC: даты без зоны (Kind=Unspecified) трактуются как UTC.
+    /// Npgsql хранит timestamptz и отказывается писать даты с Kind=Unspecified/Local.
+    /// </summary>
+    public static DateTime AsUtc(DateTime value) =>
+        value.Kind switch
+        {
+            DateTimeKind.Utc => value,
+            DateTimeKind.Local => value.ToUniversalTime(),
+            _ => DateTime.SpecifyKind(value, DateTimeKind.Utc)
+        };
 }
