@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json.Serialization;
 using EventsApi.Background;
 using EventsApi.DataAccess;
+using EventsApi.DataAccess.Repositories;
 using EventsApi.Middleware;
 using EventsApi.Results;
 using EventsApi.Services;
@@ -59,7 +60,10 @@ builder.Services.AddSwaggerGen(options =>
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
 
-// DbContext — scoped, поэтому сервисы тоже scoped.
+// DbContext — scoped, поэтому репозитории и сервисы тоже scoped.
+builder.Services.AddScoped<IEventRepository, EventRepository>();
+builder.Services.AddScoped<IBookingRepository, BookingRepository>();
+builder.Services.AddScoped<IUnitOfWork>(sp => sp.GetRequiredService<AppDbContext>());
 builder.Services.AddScoped<IEventService, EventService>();
 builder.Services.AddScoped<IBookingService, BookingService>();
 builder.Services.AddSingleton(TimeProvider.System);
@@ -67,11 +71,11 @@ builder.Services.AddHostedService<BookingBackgroundService>();
 
 var app = builder.Build();
 
-// Схема БД (таблицы events и bookings) создаётся автоматически при первом запуске.
+// Схема БД управляется миграциями EF Core: применяются при старте.
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    db.Database.EnsureCreated();
+    db.Database.Migrate();
 }
 
 app.UseMiddleware<ExceptionHandlingMiddleware>();
