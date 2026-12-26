@@ -39,7 +39,15 @@ public class EventService : IEventService
             throw new ValidationException($"Параметр pageSize должен быть от 1 до {EventQuery.MaxPageSize}.");
         }
 
-        return _events.GetPageAsync(query, cancellationToken);
+        // Контракт API переводится в параметры выборки слоя данных.
+        return _events.GetPageAsync(new EventPageQuery
+        {
+            Title = query.Title,
+            From = query.From,
+            To = query.To,
+            Page = query.Page,
+            PageSize = query.PageSize
+        }, cancellationToken);
     }
 
     /// <inheritdoc />

@@ -29,7 +29,7 @@ public sealed class EventRepository : IEventRepository
 
     /// <inheritdoc />
     public async Task<PaginatedResult<Event>> GetPageAsync(
-        EventQuery query, CancellationToken cancellationToken = default)
+        EventPageQuery query, CancellationToken cancellationToken = default)
     {
         IQueryable<Event> filtered = _context.Events.AsNoTracking();
 

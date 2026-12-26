@@ -1,6 +1,5 @@
 using EventsApi.DataAccess;
 using EventsApi.DataAccess.Repositories;
-using EventsApi.Dtos;
 using FluentAssertions;
 using Xunit;
 
@@ -124,7 +123,7 @@ public sealed class EventRepositoryTests
             TestData.DotNetParty(), TestData.DotNetConf(), TestData.PythonMeetup());
 
         // Act
-        var result = await repository.GetPageAsync(new EventQuery());
+        var result = await repository.GetPageAsync(new EventPageQuery());
 
         // Assert
         result.TotalCount.Should().Be(3);
@@ -142,7 +141,7 @@ public sealed class EventRepositoryTests
             TestData.DotNetConf(), TestData.PythonMeetup(), TestData.DotNetParty());
 
         // Act — UPPER транслируется в SQL реального PostgreSQL
-        var result = await repository.GetPageAsync(new EventQuery { Title = "dotnet" });
+        var result = await repository.GetPageAsync(new EventPageQuery { Title = "dotnet" });
 
         // Assert
         result.TotalCount.Should().Be(2);
@@ -150,7 +149,7 @@ public sealed class EventRepositoryTests
     }
 
     [Fact]
-    public async Task GetPageAsync_DateFilters_AreInclusiveOnBoundaries()
+    public async Task GetPageAsync_FromFilter_IncludesEventStartingExactlyAtBoundary()
     {
         // Arrange
         await using var context = await _fixture.CreateMigratedContextAsync();
@@ -158,12 +157,29 @@ public sealed class EventRepositoryTests
         await SeedAsync(repository, context,
             TestData.DotNetConf(), TestData.PythonMeetup(), TestData.DotNetParty());
 
-        // Act — From включает событие, начинающееся ровно в эту дату
-        var result = await repository.GetPageAsync(new EventQuery { From = TestData.Feb1 });
+        // Act
+        var result = await repository.GetPageAsync(new EventPageQuery { From = TestData.Feb1 });
 
         // Assert
         result.Items.Select(e => e.Title).Should().Contain("Python Meetup").And.Contain("dotnet party");
         result.Items.Should().NotContain(e => e.Title == "DotNet Conf");
+    }
+
+    [Fact]
+    public async Task GetPageAsync_ToFilter_IncludesEventEndingExactlyAtBoundary()
+    {
+        // Arrange
+        await using var context = await _fixture.CreateMigratedContextAsync();
+        var repository = new EventRepository(context);
+        await SeedAsync(repository, context,
+            TestData.DotNetConf(), TestData.PythonMeetup(), TestData.DotNetParty());
+
+        // Act
+        var result = await repository.GetPageAsync(new EventPageQuery { To = TestData.Feb3 });
+
+        // Assert
+        result.Items.Select(e => e.Title).Should().Contain("DotNet Conf").And.Contain("Python Meetup");
+        result.Items.Should().NotContain(e => e.Title == "dotnet party");
     }
 
     [Fact]
@@ -175,9 +191,9 @@ public sealed class EventRepositoryTests
         await SeedAsync(repository, context,
             TestData.DotNetConf(), TestData.PythonMeetup(), TestData.DotNetParty());
 
-        // Act — To включает событие, заканчивающееся ровно в эту дату
+        // Act
         var result = await repository.GetPageAsync(
-            new EventQuery { Title = "dotnet", From = TestData.Feb1, To = TestData.Mar6 });
+            new EventPageQuery { Title = "dotnet", From = TestData.Feb1, To = TestData.Mar6 });
 
         // Assert
         result.Items.Single().Title.Should().Be("dotnet party");
@@ -201,8 +217,8 @@ public sealed class EventRepositoryTests
         await context.SaveChangesAsync();
 
         // Act
-        var secondPage = await repository.GetPageAsync(new EventQuery { Page = 2, PageSize = 7 });
-        var beyondLast = await repository.GetPageAsync(new EventQuery { Page = 9, PageSize = 7 });
+        var secondPage = await repository.GetPageAsync(new EventPageQuery { Page = 2, PageSize = 7 });
+        var beyondLast = await repository.GetPageAsync(new EventPageQuery { Page = 9, PageSize = 7 });
 
         // Assert
         secondPage.TotalCount.Should().Be(25);

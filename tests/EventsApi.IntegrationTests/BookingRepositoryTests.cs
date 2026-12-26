@@ -61,6 +61,20 @@ public sealed class BookingRepositoryTests
     }
 
     [Fact]
+    public async Task FindTrackedAsync_UnknownId_ReturnsNull()
+    {
+        // Arrange
+        await using var context = await _fixture.CreateMigratedContextAsync();
+        var repository = new BookingRepository(context);
+
+        // Act
+        var found = await repository.FindTrackedAsync(Guid.NewGuid());
+
+        // Assert
+        found.Should().BeNull();
+    }
+
+    [Fact]
     public async Task FindPendingAsync_ReturnsOnlyPendingBookings()
     {
         // Arrange

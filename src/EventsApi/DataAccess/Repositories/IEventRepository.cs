@@ -15,8 +15,8 @@ public interface IEventRepository
     /// <summary>Возвращает отслеживаемое мероприятие (для изменений) или <c>null</c>.</summary>
     Task<Event?> FindTrackedAsync(Guid id, CancellationToken cancellationToken = default);
 
-    /// <summary>Возвращает страницу мероприятий по фильтрам и пагинации из запроса.</summary>
-    Task<PaginatedResult<Event>> GetPageAsync(EventQuery query, CancellationToken cancellationToken = default);
+    /// <summary>Возвращает страницу мероприятий по параметрам выборки.</summary>
+    Task<PaginatedResult<Event>> GetPageAsync(EventPageQuery query, CancellationToken cancellationToken = default);
 
     /// <summary>Добавляет мероприятие в контекст; фиксация — через IUnitOfWork.</summary>
     Task AddAsync(Event newEvent, CancellationToken cancellationToken = default);
