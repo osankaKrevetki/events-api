@@ -1,27 +1,30 @@
 using EventsApi.DataAccess;
+using EventsApi.DataAccess.Repositories;
 using EventsApi.Dtos;
 using EventsApi.Exceptions;
 using EventsApi.Models;
-using Microsoft.EntityFrameworkCore;
 
 namespace EventsApi.Services;
 
 /// <summary>
-/// Реализация IEventService поверх AppDbContext: все операции работают с БД,
-/// чтение — без отслеживания (AsNoTracking), изменение — через SaveChangesAsync.
+/// Реализация IEventService поверх репозитория мероприятий: бизнес-логика
+/// (валидация, правила полей) здесь, доступ к данным — в IEventRepository.
+/// Изменения фиксируются через IUnitOfWork — сервис не касается DbContext.
 /// </summary>
 public class EventService : IEventService
 {
-    private readonly AppDbContext _context;
+    private readonly IEventRepository _events;
+    private readonly IUnitOfWork _unitOfWork;
 
     /// <summary>Создаёт сервис мероприятий.</summary>
-    public EventService(AppDbContext context)
+    public EventService(IEventRepository eventRepository, IUnitOfWork unitOfWork)
     {
-        _context = context;
+        _events = eventRepository;
+        _unitOfWork = unitOfWork;
     }
 
     /// <inheritdoc />
-    public async Task<PaginatedResult<Event>> GetEventsAsync(
+    public Task<PaginatedResult<Event>> GetEventsAsync(
         EventQuery query, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
@@ -36,51 +39,21 @@ public class EventService : IEventService
             throw new ValidationException($"Параметр pageSize должен быть от 1 до {EventQuery.MaxPageSize}.");
         }
 
-        IQueryable<Event> filtered = _context.Events.AsNoTracking();
-
-        if (!string.IsNullOrWhiteSpace(query.Title))
+        // Контракт API переводится в параметры выборки слоя данных.
+        return _events.GetPageAsync(new EventPageQuery
         {
-            // ToUpper вместо OrdinalIgnoreCase: сравнение должно транслироваться
-            // и в SQL (PostgreSQL), и в InMemory-провайдер тестов.
-            var title = query.Title.Trim().ToUpperInvariant();
-            filtered = filtered.Where(e => e.Title.ToUpper().Contains(title));
-        }
-
-        if (query.From.HasValue)
-        {
-            var from = EventValidation.AsUtc(query.From.Value);
-            filtered = filtered.Where(e => e.StartAt >= from);
-        }
-
-        if (query.To.HasValue)
-        {
-            var to = EventValidation.AsUtc(query.To.Value);
-            filtered = filtered.Where(e => e.EndAt <= to);
-        }
-
-        var totalCount = await filtered.CountAsync(cancellationToken);
-
-        var items = await filtered
-            .OrderBy(e => e.StartAt)
-            .ThenBy(e => e.Id)
-            .Skip((query.Page - 1) * query.PageSize)
-            .Take(query.PageSize)
-            .ToListAsync(cancellationToken);
-
-        return new PaginatedResult<Event>
-        {
-            Items = items,
-            TotalCount = totalCount,
+            Title = query.Title,
+            From = query.From,
+            To = query.To,
             Page = query.Page,
             PageSize = query.PageSize
-        };
+        }, cancellationToken);
     }
 
     /// <inheritdoc />
     public async Task<Event> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        var found = await _context.Events.AsNoTracking()
-            .FirstOrDefaultAsync(e => e.Id == id, cancellationToken);
+        var found = await _events.FindAsync(id, cancellationToken);
 
         return found ?? throw new NotFoundException($"Мероприятие с id '{id}' не найдено.");
     }
@@ -93,8 +66,8 @@ public class EventService : IEventService
 
         newEvent.Id = Guid.NewGuid();
 
-        _context.Events.Add(newEvent);
-        await _context.SaveChangesAsync(cancellationToken);
+        await _events.AddAsync(newEvent, cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         return newEvent;
     }
@@ -103,8 +76,7 @@ public class EventService : IEventService
     public async Task<Event> UpdateAsync(
         Guid id, Event updatedEvent, CancellationToken cancellationToken = default)
     {
-        var existing = await _context.Events
-            .FirstOrDefaultAsync(e => e.Id == id, cancellationToken)
+        var existing = await _events.FindTrackedAsync(id, cancellationToken)
             ?? throw new NotFoundException($"Мероприятие с id '{id}' не найдено.");
 
         Validate(updatedEvent);
@@ -120,7 +92,7 @@ public class EventService : IEventService
         existing.TotalSeats = updatedEvent.TotalSeats;
         existing.AvailableSeats = Math.Max(0, updatedEvent.TotalSeats - bookedSeats);
 
-        await _context.SaveChangesAsync(cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         return existing;
     }
@@ -128,20 +100,18 @@ public class EventService : IEventService
     /// <inheritdoc />
     public async Task DeleteAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        var existing = await _context.Events
-            .FirstOrDefaultAsync(e => e.Id == id, cancellationToken)
+        var existing = await _events.FindTrackedAsync(id, cancellationToken)
             ?? throw new NotFoundException($"Мероприятие с id '{id}' не найдено.");
 
-        _context.Events.Remove(existing);
-        await _context.SaveChangesAsync(cancellationToken);
+        _events.Remove(existing);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
     }
 
     /// <inheritdoc />
     public async Task<bool> TryReserveSeatsAsync(
         Guid eventId, int count = 1, CancellationToken cancellationToken = default)
     {
-        var existing = await _context.Events
-            .FirstOrDefaultAsync(e => e.Id == eventId, cancellationToken)
+        var existing = await _events.FindTrackedAsync(eventId, cancellationToken)
             ?? throw new NotFoundException($"Мероприятие с id '{eventId}' не найдено.");
 
         if (!existing.TryReserveSeats(count))
@@ -149,7 +119,7 @@ public class EventService : IEventService
             return false;
         }
 
-        await _context.SaveChangesAsync(cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
         return true;
     }
 
@@ -157,12 +127,11 @@ public class EventService : IEventService
     public async Task ReleaseSeatsAsync(
         Guid eventId, int count = 1, CancellationToken cancellationToken = default)
     {
-        var existing = await _context.Events
-            .FirstOrDefaultAsync(e => e.Id == eventId, cancellationToken)
+        var existing = await _events.FindTrackedAsync(eventId, cancellationToken)
             ?? throw new NotFoundException($"Мероприятие с id '{eventId}' не найдено.");
 
         existing.ReleaseSeats(count);
-        await _context.SaveChangesAsync(cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
     }
 
     private static void Validate(Event model)
