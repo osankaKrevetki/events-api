@@ -1,5 +1,5 @@
-using EventsApi.Dtos;
-using EventsApi.Services;
+using EventsApi.Application.Dtos;
+using EventsApi.Application.Services;
 using Microsoft.AspNetCore.Mvc;
 
 namespace EventsApi.Controllers;
