@@ -1,6 +1,7 @@
-using EventsApi.DataAccess;
-using EventsApi.DataAccess.Repositories;
-using EventsApi.Services;
+using EventsApi.Application.Ports;
+using EventsApi.Application.Services;
+using EventsApi.Infrastructure.Persistence;
+using EventsApi.Infrastructure.Persistence.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 

@@ -1,4 +1,4 @@
-using EventsApi.DataAccess;
+using EventsApi.Infrastructure.Persistence;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;

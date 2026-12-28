@@ -1,4 +1,4 @@
-using EventsApi.DataAccess;
+using EventsApi.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Testcontainers.PostgreSql;

@@ -1,5 +1,5 @@
 using System.Text.Json;
-using EventsApi.Exceptions;
+using EventsApi.Domain.Exceptions;
 using EventsApi.Middleware;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;

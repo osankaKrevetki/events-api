@@ -1,4 +1,4 @@
-using EventsApi.Models;
+using EventsApi.Domain;
 
 namespace EventsApi.IntegrationTests;
 

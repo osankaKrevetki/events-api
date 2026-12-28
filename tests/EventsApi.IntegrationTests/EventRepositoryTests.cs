@@ -1,5 +1,7 @@
-using EventsApi.DataAccess;
-using EventsApi.DataAccess.Repositories;
+using EventsApi.Domain;
+using EventsApi.Application.Ports;
+using EventsApi.Infrastructure.Persistence;
+using EventsApi.Infrastructure.Persistence.Repositories;
 using FluentAssertions;
 using Xunit;
 
@@ -230,7 +232,7 @@ public sealed class EventRepositoryTests
     }
 
     private static async Task SeedAsync(
-        EventRepository repository, IUnitOfWork unitOfWork, params EventsApi.Models.Event[] events)
+        EventRepository repository, IUnitOfWork unitOfWork, params Event[] events)
     {
         foreach (var @event in events)
         {

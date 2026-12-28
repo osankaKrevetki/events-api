@@ -1,6 +1,7 @@
-using EventsApi.Background;
-using EventsApi.Models;
-using EventsApi.Services;
+using EventsApi.Application.Background;
+using EventsApi.Domain;
+using EventsApi.Domain.Exceptions;
+using EventsApi.Application.Services;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -71,7 +72,7 @@ public class BookingBackgroundServiceTests
         // Assert
         processed.Status.Should().Be(BookingStatus.Confirmed);
         var act = () => test.Bookings.GetBookingByIdAsync(doomed.Id);
-        await act.Should().ThrowAsync<Exceptions.NotFoundException>();
+        await act.Should().ThrowAsync<NotFoundException>();
     }
 
     [Fact]

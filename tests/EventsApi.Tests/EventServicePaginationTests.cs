@@ -1,4 +1,5 @@
-using EventsApi.Services;
+using EventsApi.Application.Dtos;
+using EventsApi.Application.Services;
 using FluentAssertions;
 using Xunit;
 
@@ -24,7 +25,7 @@ public class EventServicePaginationTests : IDisposable
         await SeedEventsAsync(25);
 
         // Act
-        var result = await Service.GetEventsAsync(new Dtos.EventQuery());
+        var result = await Service.GetEventsAsync(new EventQuery());
 
         // Assert
         result.Page.Should().Be(1);
