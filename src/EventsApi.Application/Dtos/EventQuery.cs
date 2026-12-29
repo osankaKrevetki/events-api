@@ -14,6 +14,12 @@ public class EventQuery
     /// <summary>Максимально допустимый размер страницы.</summary>
     public const int MaxPageSize = 100;
 
+    /// <summary>
+    /// Максимально допустимый номер страницы. Ограничивает вычисление Skip
+    /// от переполнения int и бессмысленно глубокие выборки.
+    /// </summary>
+    public const int MaxPage = 100_000;
+
     /// <summary>Поиск по названию (регистронезависимый, частичное совпадение).</summary>
     public string? Title { get; init; }
 

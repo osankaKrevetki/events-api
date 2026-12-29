@@ -25,7 +25,8 @@ public interface IEventService
     Task<Event> CreateAsync(Event newEvent, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Полностью обновляет мероприятие
+    /// Полностью обновляет мероприятие: правила обновления и пересчёта мест — в самом
+    /// мероприятии (см. <see cref="Event.Update"/>), здесь только валидация и фиксация.
     /// </summary>
     /// <returns>Обновленное мероприятие</returns>
     /// <exception cref="NotFoundException">Мероприятие не найдено.</exception>
@@ -35,18 +36,4 @@ public interface IEventService
     /// <summary>Удаляет мероприятие.</summary>
     /// <exception cref="NotFoundException">Мероприятие не найдено.</exception>
     Task DeleteAsync(Guid id, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Атомарно резервирует <paramref name="count"/> мест мероприятия.
-    /// </summary>
-    /// <returns><c>true</c>, если места зарезервированы; <c>false</c>, если свободных мест недостаточно.</returns>
-    /// <exception cref="NotFoundException">Мероприятие не найдено.</exception>
-    Task<bool> TryReserveSeatsAsync(Guid eventId, int count = 1, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Атомарно возвращает <paramref name="count"/> мест в пул мероприятия
-    /// (например, при отклонении брони).
-    /// </summary>
-    /// <exception cref="NotFoundException">Мероприятие не найдено.</exception>
-    Task ReleaseSeatsAsync(Guid eventId, int count = 1, CancellationToken cancellationToken = default);
 }

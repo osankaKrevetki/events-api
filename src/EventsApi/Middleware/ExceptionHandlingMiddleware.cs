@@ -1,5 +1,6 @@
 using EventsApi.Domain.Exceptions;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace EventsApi.Middleware;
 
@@ -7,7 +8,7 @@ namespace EventsApi.Middleware;
 /// Глобальный обработчик исключений: перехватывает все необработанные ошибки pipeline
 /// и возвращает единообразный ответ в формате Problem Details (RFC 7807).
 /// ValidationException и BadHttpRequestException → 400, NotFoundException → 404,
-/// NoAvailableSeatsException → 409, остальное → 500.
+/// NoAvailableSeatsException и DbUpdateConcurrencyException → 409, остальное → 500.
 /// Для 500 текст исключения наружу не отдаётся — он остаётся только в логе.
 /// </summary>
 public class ExceptionHandlingMiddleware
@@ -42,6 +43,7 @@ public class ExceptionHandlingMiddleware
             ValidationException => (StatusCodes.Status400BadRequest, "Ошибка валидации"),
             NotFoundException => (StatusCodes.Status404NotFound, "Ресурс не найден"),
             NoAvailableSeatsException => (StatusCodes.Status409Conflict, "Нет свободных мест"),
+            DbUpdateConcurrencyException => (StatusCodes.Status409Conflict, "Конфликт при обновлении"),
             BadHttpRequestException => (StatusCodes.Status400BadRequest, "Некорректный запрос"),
             _ => (StatusCodes.Status500InternalServerError, "Внутренняя ошибка сервера")
         };

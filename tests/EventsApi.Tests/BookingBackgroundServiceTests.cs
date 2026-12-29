@@ -47,7 +47,8 @@ public class BookingBackgroundServiceTests
     {
         // Arrange
         // Бронь подобрана в работу, но исчезла до обработки (событие удалено вместе
-        // с бронью по каскаду): воркер логирует ошибку и обрабатывает остальные брони.
+        // с бронью по каскаду): воркер фиксирует это отдельной веткой, не пытается
+        // отклонить пропавшую бронь и обрабатывает остальные.
         using var test = new TestScope();
         var doomedEventId = (await test.Events.CreateAsync(TestEventData.MakeEvent())).Id;
         var doomed = await test.Bookings.CreateBookingAsync(doomedEventId);

@@ -42,6 +42,12 @@ public class EventRequest : IValidatableObject
             yield return new ValidationResult(titleError, new[] { nameof(Title) });
         }
 
+        var descriptionError = EventValidation.GetDescriptionError(Description);
+        if (descriptionError is not null)
+        {
+            yield return new ValidationResult(descriptionError, new[] { nameof(Description) });
+        }
+
         if (StartAt.HasValue && EndAt.HasValue && !EventValidation.IsEndAfterStart(StartAt.Value, EndAt.Value))
         {
             yield return new ValidationResult(EventValidation.EndBeforeStartMessage, new[] { nameof(EndAt) });

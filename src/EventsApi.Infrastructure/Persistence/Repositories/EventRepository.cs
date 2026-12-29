@@ -1,4 +1,3 @@
-using EventsApi.Application.Dtos;
 using EventsApi.Application.Ports;
 using EventsApi.Domain;
 using EventsApi.Infrastructure.Persistence;
@@ -30,7 +29,7 @@ public sealed class EventRepository : IEventRepository
             .FirstOrDefaultAsync(e => e.Id == id, cancellationToken);
 
     /// <inheritdoc />
-    public async Task<PaginatedResult<Event>> GetPageAsync(
+    public async Task<EventPage> GetPageAsync(
         EventPageQuery query, CancellationToken cancellationToken = default)
     {
         IQueryable<Event> filtered = _context.Events.AsNoTracking();
@@ -64,7 +63,7 @@ public sealed class EventRepository : IEventRepository
             .Take(query.PageSize)
             .ToListAsync(cancellationToken);
 
-        return new PaginatedResult<Event>
+        return new EventPage
         {
             Items = items,
             TotalCount = totalCount,

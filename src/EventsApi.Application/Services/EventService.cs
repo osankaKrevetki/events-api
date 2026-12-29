@@ -22,14 +22,15 @@ public class EventService : IEventService
     }
 
     /// <inheritdoc />
-    public Task<PaginatedResult<Event>> GetEventsAsync(
+    public async Task<PaginatedResult<Event>> GetEventsAsync(
         EventQuery query, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
 
-        if (query.Page < 1)
+        if (query.Page is < 1 or > EventQuery.MaxPage)
         {
-            throw new ValidationException("Параметр page должен быть не меньше 1.");
+            throw new ValidationException(
+                $"Параметр page должен быть от 1 до {EventQuery.MaxPage}.");
         }
 
         if (query.PageSize < 1 || query.PageSize > EventQuery.MaxPageSize)
@@ -38,7 +39,7 @@ public class EventService : IEventService
         }
 
         // Контракт API переводится в параметры выборки порта.
-        return _events.GetPageAsync(new EventPageQuery
+        var page = await _events.GetPageAsync(new EventPageQuery
         {
             Title = query.Title,
             From = query.From,
@@ -46,6 +47,14 @@ public class EventService : IEventService
             Page = query.Page,
             PageSize = query.PageSize
         }, cancellationToken);
+
+        return new PaginatedResult<Event>
+        {
+            Items = page.Items,
+            TotalCount = page.TotalCount,
+            Page = page.Page,
+            PageSize = page.PageSize
+        };
     }
 
     /// <inheritdoc />
@@ -62,8 +71,6 @@ public class EventService : IEventService
     {
         Validate(newEvent);
 
-        newEvent.Id = Guid.NewGuid();
-
         await _events.AddAsync(newEvent, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
@@ -79,16 +86,13 @@ public class EventService : IEventService
 
         Validate(updatedEvent);
 
-        // Занятые брони места сохраняются: при изменении TotalSeats
-        // AvailableSeats пересчитывается, а не сбрасывается.
-        var bookedSeats = existing.TotalSeats - existing.AvailableSeats;
-
-        existing.Title = updatedEvent.Title;
-        existing.Description = updatedEvent.Description;
-        existing.StartAt = updatedEvent.StartAt;
-        existing.EndAt = updatedEvent.EndAt;
-        existing.TotalSeats = updatedEvent.TotalSeats;
-        existing.AvailableSeats = Math.Max(0, updatedEvent.TotalSeats - bookedSeats);
+        // Правила обновления и пересчёта занятых мест — в самой сущности.
+        existing.Update(
+            updatedEvent.Title,
+            updatedEvent.StartAt,
+            updatedEvent.EndAt,
+            updatedEvent.TotalSeats,
+            updatedEvent.Description);
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
@@ -105,39 +109,18 @@ public class EventService : IEventService
         await _unitOfWork.SaveChangesAsync(cancellationToken);
     }
 
-    /// <inheritdoc />
-    public async Task<bool> TryReserveSeatsAsync(
-        Guid eventId, int count = 1, CancellationToken cancellationToken = default)
-    {
-        var existing = await _events.FindTrackedAsync(eventId, cancellationToken)
-            ?? throw new NotFoundException($"Мероприятие с id '{eventId}' не найдено.");
-
-        if (!existing.TryReserveSeats(count))
-        {
-            return false;
-        }
-
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-        return true;
-    }
-
-    /// <inheritdoc />
-    public async Task ReleaseSeatsAsync(
-        Guid eventId, int count = 1, CancellationToken cancellationToken = default)
-    {
-        var existing = await _events.FindTrackedAsync(eventId, cancellationToken)
-            ?? throw new NotFoundException($"Мероприятие с id '{eventId}' не найдено.");
-
-        existing.ReleaseSeats(count);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-    }
-
     private static void Validate(Event model)
     {
         var titleError = EventValidation.GetTitleError(model.Title);
         if (titleError is not null)
         {
             throw new ValidationException(titleError);
+        }
+
+        var descriptionError = EventValidation.GetDescriptionError(model.Description);
+        if (descriptionError is not null)
+        {
+            throw new ValidationException(descriptionError);
         }
 
         if (!EventValidation.IsEndAfterStart(model.StartAt, model.EndAt))

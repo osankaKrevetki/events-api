@@ -146,11 +146,40 @@ public class EventServiceValidationTests : IDisposable
     }
 
     [Fact]
-    public async Task Update_ChangedTotalSeats_PreservesBookedSeats()
+    public async Task Create_DescriptionLongerThanMax_ThrowsValidationException()
     {
         // Arrange
+        var newEvent = TestEventData.MakeEvent(description: new string('а', 2001));
+
+        // Act
+        var act = () => Service.CreateAsync(newEvent);
+
+        // Assert
+        await act.Should().ThrowAsync<ValidationException>()
+            .WithMessage("*2000*");
+    }
+
+    [Fact]
+    public async Task Update_DescriptionLongerThanMax_ThrowsValidationException()
+    {
+        // Arrange
+        var created = await Service.CreateAsync(TestEventData.DotNetConf());
+        var updated = TestEventData.MakeEvent(description: new string('а', 2001));
+
+        // Act
+        var act = () => Service.UpdateAsync(created.Id, updated);
+
+        // Assert
+        await act.Should().ThrowAsync<ValidationException>()
+            .WithMessage("*2000*");
+    }
+
+    [Fact]
+    public async Task Update_ChangedTotalSeats_PreservesBookedSeats()
+    {
+        // Arrange — одно место занимает бронь (резервирует его атомарно)
         var created = await Service.CreateAsync(TestEventData.MakeEvent(totalSeats: 5));
-        await Service.TryReserveSeatsAsync(created.Id);
+        await _test.Bookings.CreateBookingAsync(created.Id);
 
         // Act — расширяем зал до 10 мест при одном занятом
         var updated = await Service.UpdateAsync(created.Id, TestEventData.MakeEvent(totalSeats: 10));
@@ -172,6 +201,34 @@ public class EventServiceValidationTests : IDisposable
         // Assert
         await act.Should().ThrowAsync<ValidationException>()
             .WithMessage("*page*");
+    }
+
+    [Fact]
+    public async Task GetEvents_PageTooBig_ThrowsValidationException()
+    {
+        // Arrange — огромный номер страницы переполнял бы вычисление Skip в репозитории
+        var query = TestEventData.Page(page: EventQuery.MaxPage + 1);
+
+        // Act
+        var act = () => Service.GetEventsAsync(query);
+
+        // Assert
+        await act.Should().ThrowAsync<ValidationException>()
+            .WithMessage("*page*");
+    }
+
+    [Fact]
+    public async Task GetEvents_MaxPageAllowed_DoesNotThrow()
+    {
+        // Arrange
+        var query = TestEventData.Page(page: EventQuery.MaxPage);
+
+        // Act
+        var result = await Service.GetEventsAsync(query);
+
+        // Assert
+        result.Page.Should().Be(EventQuery.MaxPage);
+        result.Items.Should().BeEmpty();
     }
 
     [Theory]

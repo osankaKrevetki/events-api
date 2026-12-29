@@ -4,6 +4,7 @@ using EventsApi.Middleware;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -111,6 +112,23 @@ public class ExceptionHandlingMiddlewareTests
         contentType.Should().Be("application/problem+json");
         body.RootElement.GetProperty("title").GetString().Should().Be("Нет свободных мест");
         body.RootElement.GetProperty("detail").GetString().Should().Be(NoAvailableSeatsException.DefaultMessage);
+        body.RootElement.GetProperty("traceId").GetString().Should().NotBeNullOrEmpty();
+    }
+
+    [Fact]
+    public async Task DbUpdateConcurrencyException_Returns409ProblemDetails()
+    {
+        // Arrange — конкурентное изменение строки (токен xmin): место занято параллельным запросом
+        var exception = new DbUpdateConcurrencyException("Конфликт конкурентного обновления");
+
+        // Act
+        var (statusCode, contentType, body) = await InvokeAsync(exception, "/events");
+
+        // Assert
+        statusCode.Should().Be(StatusCodes.Status409Conflict);
+        contentType.Should().Be("application/problem+json");
+        body.RootElement.GetProperty("title").GetString().Should().Be("Конфликт при обновлении");
+        body.RootElement.GetProperty("detail").GetString().Should().Be(exception.Message);
         body.RootElement.GetProperty("traceId").GetString().Should().NotBeNullOrEmpty();
     }
 

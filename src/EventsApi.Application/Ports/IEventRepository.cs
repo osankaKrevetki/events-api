@@ -15,7 +15,7 @@ public interface IEventRepository
     Task<Event?> FindTrackedAsync(Guid id, CancellationToken cancellationToken = default);
 
     /// <summary>Возвращает страницу мероприятий по параметрам выборки.</summary>
-    Task<Application.Dtos.PaginatedResult<Event>> GetPageAsync(
+    Task<EventPage> GetPageAsync(
         EventPageQuery query, CancellationToken cancellationToken = default);
 
     /// <summary>Добавляет мероприятие; фиксация — через <see cref="IUnitOfWork"/>.</summary>

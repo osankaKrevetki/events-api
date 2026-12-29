@@ -127,6 +127,14 @@ public class BookingBackgroundService : BackgroundService
         {
             // Остановка сервиса: бронь остаётся Pending и будет обработана при следующем запуске.
         }
+        catch (NotFoundException)
+        {
+            // Бронь исчезла между выборкой и обработкой: событие удалено по каскаду
+            // вместе с бронями либо бронь уже обработана параллельной задачей.
+            // Отклонять нечего — просто фиксируем и продолжаем остальные брони.
+            _logger.LogInformation(
+                "Бронь {BookingId} больше не существует — обработка пропущена", bookingId);
+        }
         catch (Exception exception)
         {
             _logger.LogError(exception,
