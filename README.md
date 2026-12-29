@@ -39,13 +39,13 @@ Swagger UI — по адресу http://localhost:5140/swagger
 
 ```bash
 # создать новую миграцию после изменения модели/конфигураций
-dotnet ef migrations add <Название> --project src/EventsApi
+dotnet ef migrations add <Название> --project src/EventsApi.Infrastructure --startup-project src/EventsApi
 
 # список применённых миграций
-dotnet ef migrations list --project src/EventsApi
+dotnet ef migrations list --project src/EventsApi.Infrastructure --startup-project src/EventsApi
 
 # откат последней ещё не применённой миграции
-dotnet ef migrations remove --project src/EventsApi
+dotnet ef migrations remove --project src/EventsApi.Infrastructure --startup-project src/EventsApi
 ```
 
 Миграции не совместимы с `EnsureCreated()`: база, созданная через `EnsureCreated`,
@@ -84,32 +84,59 @@ dotnet test
 
 ## Структура проекта
 
+Решение разделено на четыре проекта по Clean Architecture: зависимости направлены
+только внутрь, от Presentation к Domain. Application не ссылается на Infrastructure
+и не знает, чем реализованы его порты, — связывает их composition root в Program.cs.
+
 ```
-src/EventsApi/
-├── Background/    # BookingBackgroundService — фоновая обработка Pending-броней
-├── Controllers/   # EventsController и BookingsController — тонкие эндпоинты,
-│                  # только вызовы сервисов
-├── DataAccess/    # AppDbContext, IUnitOfWork и Fluent-конфигурации таблиц
-│   ├── Configurations/
-│   └── Repositories/   # EventRepository и BookingRepository — только доступ к данным
-├── Dtos/          # EventRequest (+ валидация), EventResponse, EventQuery,
-│                  # PaginatedResult, BookingResponse, маппинг
-├── Exceptions/    # NotFoundException, ValidationException, NoAvailableSeatsException
-├── Middleware/    # ExceptionHandlingMiddleware — глобальная обработка ошибок
-├── Migrations/    # Миграции EF Core (InitialCreate)
-├── Models/        # Доменные модели Event, EventValidation, Booking, BookingStatus
-├── Services/      # IEventService/EventService, IBookingService/BookingService —
-│                  # бизнес-логика поверх репозиториев
-└── Program.cs     # DI, EF Core + Npgsql, Migrate() при старте, Swagger, обработка ошибок
+src/
+├── EventsApi.Domain/             # Доменный слой: сущности Event, Booking, BookingStatus,
+│                                  # правила EventValidation и доменные исключения
+│                                  # (NotFoundException, ValidationException, NoAvailableSeatsException).
+│                                  # Ни одной ссылки на фреймворки — чистый C#
+├── EventsApi.Application/        # Прикладной слой: use case'ы приложения
+│   ├── Ports/                    # Контракты доступа к данным: IEventRepository,
+│   │                              # IBookingRepository, IUnitOfWork, EventPageQuery,
+│   │                              # EventPage — своя страница результатов порта
+│   ├── Services/                 # IEventService/EventService, IBookingService/BookingService —
+│   │                              # бизнес-логика поверх портов
+│   ├── Dtos/                     # EventRequest (+ валидация), EventResponse, EventQuery,
+│   │                              # BookingResponse, PaginatedResult, маппинг
+│   ├── Background/               # BookingBackgroundService — фоновая обработка Pending-броней
+│   └── DependencyInjection.cs    # AddApplicationServices — сервисы, TimeProvider, воркер
+├── EventsApi.Infrastructure/     # Инфраструктурный слой: доступ к данным
+│   ├── Persistence/              # AppDbContext (реализует IUnitOfWork) и Fluent-конфигурации
+│   │   ├── Configurations/       # таблиц events и bookings (snake_case, FK с каскадом)
+│   │   └── Repositories/         # EventRepository и BookingRepository — реализации портов
+│   ├── Migrations/               # Миграции EF Core (InitialCreate)
+│   └── DependencyInjection.cs    # AddInfrastructure(connectionString) — Npgsql и репозитории
+└── EventsApi/                    # Presentation: ASP.NET Core Web API, composition root
+    ├── Controllers/              # EventsController и BookingsController — тонкие эндпоинты,
+    │                              # только вызовы use case'ов
+    ├── Middleware/               # ExceptionHandlingMiddleware — глобальная обработка ошибок
+    ├── Results/                  # ProblemDetailsResult — Problem Details из фильтров MVC
+    └── Program.cs                # AddApplicationServices + AddInfrastructure, Migrate()
+                                   # при старте, Swagger, Problem Details
 tests/EventsApi.Tests/             # Юнит-тесты (xUnit, EF Core InMemory)
 tests/EventsApi.IntegrationTests/  # Интеграционные тесты (Testcontainers + PostgreSQL)
 ```
 
-Данные хранятся в PostgreSQL через EF Core. Доступ к данным инкапсулирован в репозиториях
-(`EventRepository`, `BookingRepository`, **scoped**); сервисы содержат только бизнес-логику
+Направление ссылок между проектами:
+
+- `EventsApi.Domain` — ни на что не ссылается;
+- `EventsApi.Application` → Domain (use case'ы оперируют доменными сущностями);
+- `EventsApi.Infrastructure` → Application (реализует порты из `Ports`);
+- `EventsApi` (Presentation) → Application и Infrastructure — единственное место,
+  где слои соединяются: DI-расширения вызываются в `Program.cs`.
+
+Данные хранятся в PostgreSQL через EF Core. Доступ к данным инкапсулирован
+в репозиториях (`EventRepository`, `BookingRepository`, **scoped**) за интерфейсами
+из `EventsApi.Application.Ports`; use case'ы содержат только бизнес-логику
 и фиксируют изменения через `IUnitOfWork` (реализуется `AppDbContext`). Фоновый сервис
 получает scoped-зависимости через `IServiceScopeFactory`, создавая отдельный scope
-на каждую обрабатываемую бронь.
+на каждую обрабатываемую бронь. Тестовые проекты ссылаются на конкретные слои:
+юнит-тесты — на Application, Infrastructure и Presentation (для тестов middleware),
+интеграционные — на Application и Infrastructure.
 
 ## API
 
@@ -133,7 +160,7 @@ tests/EventsApi.IntegrationTests/  # Интеграционные тесты (Te
 | `title`    | string   | —            | Поиск по названию (регистронезависимый, частичное совпадение) |
 | `from`     | DateTime | —            | События, которые начинаются не раньше указанной даты        |
 | `to`       | DateTime | —            | События, которые заканчиваются не позже указанной даты      |
-| `page`     | int      | `1`          | Номер страницы, начиная с 1                                 |
+| `page`     | int      | `1`          | Номер страницы, от 1 до 100000                               |
 | `pageSize` | int      | `10`         | Количество элементов на странице, от 1 до 100               |
 
 Фильтры применяются только если переданы и объединяются по логическому И.
@@ -155,7 +182,9 @@ GET /events?title=dotnet&from=2026-02-01T00:00:00&to=2026-02-28T23:59:59&page=1&
       "title": "dotnet party",
       "description": null,
       "startAt": "2026-03-05T12:00:00",
-      "endAt": "2026-03-06T15:00:00"
+      "endAt": "2026-03-06T15:00:00",
+      "totalSeats": 100,
+      "availableSeats": 97
     }
   ],
   "totalCount": 1,
@@ -183,7 +212,7 @@ GET /events?title=dotnet&from=2026-02-01T00:00:00&to=2026-02-28T23:59:59&page=1&
 | Поле          | Тип      | Обязательное | Правила                         |
 |---------------|----------|--------------|---------------------------------|
 | `title`       | string   | да           | не пустое, не длиннее 200 символов |
-| `description` | string   | нет          |                                 |
+| `description` | string   | нет          | не длиннее 2000 символов        |
 | `startAt`     | DateTime | да           |                                 |
 | `endAt`       | DateTime | да           | позже `startAt`                 |
 | `totalSeats`  | int      | да           | больше нуля                     |
@@ -269,16 +298,16 @@ Location: /bookings/9537f2d0-ffd2-4c42-aff6-5af0ac325a71
 | Примитив             | Где                                       | Что защищает                                                                       |
 |----------------------|-------------------------------------------|------------------------------------------------------------------------------------|
 | static `SemaphoreSlim(1,1)` | `BookingService.CreateBookingAsync` / `RejectBookingAsync` | критическую секцию «резервирование места + создание брони» (и симметричное освобождение) — **основная защита от овербукинга**. Static: сервис scoped, а синхронизировать нужно все его экземпляры |
+| токен конкурентности `xmin` | `events` в PostgreSQL (EventConfiguration) | потерю места при гонке PUT против брони: системная колонка xmin меняется при каждом UPDATE строки, и вторая фиксация получает `DbUpdateConcurrencyException` → 409 вместо тихой перезаписи |
 | `IServiceScopeFactory` | `BookingBackgroundService`              | изоляция scoped-зависимостей в синглтоне: каждая задача обработки получает свой DbContext и параллельные задачи не делят состояние |
 
 `SemaphoreSlim` вместо `lock` — внутри критической секции есть `await`
 (EF-запросы и `SaveChangesAsync`), а `lock` нельзя использовать с `await`.
 Атомарность секции подкреплена тем, что один `SaveChangesAsync` сохраняет
-и новую бронь, и уменьшенное `AvailableSeats` события.
-Атомарное резервирование места инкапсулировано в `EventService.TryReserveSeats`
-(под собственным замком сервиса), а `BookingService` оркестрирует пару
-«резерв + создание брони» под `_bookingLock`. Чтение в `GetBookingByIdAsync`
-не блокируется критической секцией.
+и новую бронь, и уменьшенное `AvailableSeats` события. Резервирование места
+выполняется методом доменной модели `Event.TryReserveSeats`, а `BookingService`
+оркестрирует пару «резерв + создание брони» под `BookingLock`. Чтение
+в `GetBookingByIdAsync` не блокируется критической секцией.
 
 ### Сценарий с овербукингом
 
@@ -311,7 +340,7 @@ curl http://localhost:5140/bookings/<bookingId>
 ```bash
 # 1. Создать мероприятие
 curl -X POST http://localhost:5140/events -H "Content-Type: application/json" \
-  -d '{"title":"Конференция .NET","startAt":"2027-01-10T10:00:00","endAt":"2027-01-12T18:00:00"}'
+  -d '{"title":"Конференция .NET","startAt":"2027-01-10T10:00:00","endAt":"2027-01-12T18:00:00","totalSeats":100}'
 # → 201 Created, в ответе id мероприятия
 
 # 2. Забронировать место — быстрый ответ
@@ -336,11 +365,13 @@ curl http://localhost:5140/bookings/<bookingId>
 - валидация тела запроса и query-параметров → `400 Bad Request`;
 - несуществующий маршрут или метод → `404 Not Found` / `405 Method Not Allowed`;
 - несуществующее мероприятие → `404 Not Found` (из `ExceptionHandlingMiddleware`);
+- исчерпание мест или конкурентное обновление одного мероприятия → `409 Conflict`;
 - непредвиденные ошибки → `500 Internal Server Error`.
 
 Необработанные исключения перехватывает глобальный `ExceptionHandlingMiddleware`:
 `ValidationException` и `BadHttpRequestException` → 400, `NotFoundException` → 404,
-остальное → 500. Ошибки логируются через `ILogger`; текст непредвиденного исключения
+`NoAvailableSeatsException` и `DbUpdateConcurrencyException` → 409, остальное → 500.
+Ошибки логируются через `ILogger`; текст непредвиденного исключения
 наружу не отдаётся — он остаётся только в логе, а в ответе есть `traceId` для сопоставления.
 
 Ошибка валидации (`400 Bad Request`):

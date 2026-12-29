@@ -1,6 +1,6 @@
-using EventsApi.Exceptions;
-using EventsApi.Models;
-using EventsApi.Services;
+using EventsApi.Domain.Exceptions;
+using EventsApi.Domain;
+using EventsApi.Application.Services;
 using FluentAssertions;
 using Xunit;
 

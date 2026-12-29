@@ -1,5 +1,5 @@
-using EventsApi.Dtos;
-using EventsApi.Models;
+using EventsApi.Application.Dtos;
+using EventsApi.Domain;
 
 namespace EventsApi.Tests;
 

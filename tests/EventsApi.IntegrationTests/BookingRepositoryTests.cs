@@ -1,6 +1,6 @@
-using EventsApi.DataAccess;
-using EventsApi.DataAccess.Repositories;
-using EventsApi.Models;
+using EventsApi.Infrastructure.Persistence;
+using EventsApi.Infrastructure.Persistence.Repositories;
+using EventsApi.Domain;
 using FluentAssertions;
 using Xunit;
 

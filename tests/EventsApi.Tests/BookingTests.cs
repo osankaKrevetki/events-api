@@ -1,4 +1,4 @@
-using EventsApi.Models;
+using EventsApi.Domain;
 using FluentAssertions;
 using Xunit;
 

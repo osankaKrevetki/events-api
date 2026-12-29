@@ -1,11 +1,12 @@
 using System.Reflection;
 using System.Text.Json.Serialization;
-using EventsApi.Background;
-using EventsApi.DataAccess;
-using EventsApi.DataAccess.Repositories;
+using EventsApi.Application;
+using EventsApi.Application.Services;
+using EventsApi.Domain;
+using EventsApi.Infrastructure;
+using EventsApi.Infrastructure.Persistence;
 using EventsApi.Middleware;
 using EventsApi.Results;
-using EventsApi.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi.Models;
@@ -53,21 +54,25 @@ builder.Services.AddSwaggerGen(options =>
         Description = "REST API для управления мероприятиями"
     });
 
-    var xmlFile = $"{Assembly.GetExecutingAssembly().GetName().Name}.xml";
-    options.IncludeXmlComments(Path.Combine(AppContext.BaseDirectory, xmlFile));
+    // XML-комментарии собираются в каждом слое отдельно: Presentation, Application и Domain.
+    var xmlAssemblies = new[]
+    {
+        Assembly.GetExecutingAssembly(),
+        typeof(IEventService).Assembly,
+        typeof(Event).Assembly
+    };
+
+    foreach (var assembly in xmlAssemblies)
+    {
+        var xmlFile = $"{assembly.GetName().Name}.xml";
+        options.IncludeXmlComments(Path.Combine(AppContext.BaseDirectory, xmlFile), includeControllerXmlComments: true);
+    }
 });
 
-builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
-
-// DbContext — scoped, поэтому репозитории и сервисы тоже scoped.
-builder.Services.AddScoped<IEventRepository, EventRepository>();
-builder.Services.AddScoped<IBookingRepository, BookingRepository>();
-builder.Services.AddScoped<IUnitOfWork>(sp => sp.GetRequiredService<AppDbContext>());
-builder.Services.AddScoped<IEventService, EventService>();
-builder.Services.AddScoped<IBookingService, BookingService>();
-builder.Services.AddSingleton(TimeProvider.System);
-builder.Services.AddHostedService<BookingBackgroundService>();
+// Composition root: use case'ы и фоновая обработка — в Application,
+// доступ к данным (EF Core + PostgreSQL) — в Infrastructure.
+builder.Services.AddApplicationServices();
+builder.Services.AddInfrastructure(builder.Configuration.GetConnectionString("DefaultConnection")!);
 
 var app = builder.Build();
 
