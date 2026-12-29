@@ -96,7 +96,8 @@ src/
 │                                  # Ни одной ссылки на фреймворки — чистый C#
 ├── EventsApi.Application/        # Прикладной слой: use case'ы приложения
 │   ├── Ports/                    # Контракты доступа к данным: IEventRepository,
-│   │                              # IBookingRepository, IUnitOfWork, EventPageQuery
+│   │                              # IBookingRepository, IUnitOfWork, EventPageQuery,
+│   │                              # EventPage — своя страница результатов порта
 │   ├── Services/                 # IEventService/EventService, IBookingService/BookingService —
 │   │                              # бизнес-логика поверх портов
 │   ├── Dtos/                     # EventRequest (+ валидация), EventResponse, EventQuery,
@@ -159,7 +160,7 @@ tests/EventsApi.IntegrationTests/  # Интеграционные тесты (Te
 | `title`    | string   | —            | Поиск по названию (регистронезависимый, частичное совпадение) |
 | `from`     | DateTime | —            | События, которые начинаются не раньше указанной даты        |
 | `to`       | DateTime | —            | События, которые заканчиваются не позже указанной даты      |
-| `page`     | int      | `1`          | Номер страницы, начиная с 1                                 |
+| `page`     | int      | `1`          | Номер страницы, от 1 до 100000                               |
 | `pageSize` | int      | `10`         | Количество элементов на странице, от 1 до 100               |
 
 Фильтры применяются только если переданы и объединяются по логическому И.
@@ -181,7 +182,9 @@ GET /events?title=dotnet&from=2026-02-01T00:00:00&to=2026-02-28T23:59:59&page=1&
       "title": "dotnet party",
       "description": null,
       "startAt": "2026-03-05T12:00:00",
-      "endAt": "2026-03-06T15:00:00"
+      "endAt": "2026-03-06T15:00:00",
+      "totalSeats": 100,
+      "availableSeats": 97
     }
   ],
   "totalCount": 1,
@@ -209,7 +212,7 @@ GET /events?title=dotnet&from=2026-02-01T00:00:00&to=2026-02-28T23:59:59&page=1&
 | Поле          | Тип      | Обязательное | Правила                         |
 |---------------|----------|--------------|---------------------------------|
 | `title`       | string   | да           | не пустое, не длиннее 200 символов |
-| `description` | string   | нет          |                                 |
+| `description` | string   | нет          | не длиннее 2000 символов        |
 | `startAt`     | DateTime | да           |                                 |
 | `endAt`       | DateTime | да           | позже `startAt`                 |
 | `totalSeats`  | int      | да           | больше нуля                     |
@@ -295,6 +298,7 @@ Location: /bookings/9537f2d0-ffd2-4c42-aff6-5af0ac325a71
 | Примитив             | Где                                       | Что защищает                                                                       |
 |----------------------|-------------------------------------------|------------------------------------------------------------------------------------|
 | static `SemaphoreSlim(1,1)` | `BookingService.CreateBookingAsync` / `RejectBookingAsync` | критическую секцию «резервирование места + создание брони» (и симметричное освобождение) — **основная защита от овербукинга**. Static: сервис scoped, а синхронизировать нужно все его экземпляры |
+| токен конкурентности `xmin` | `events` в PostgreSQL (EventConfiguration) | потерю места при гонке PUT против брони: системная колонка xmin меняется при каждом UPDATE строки, и вторая фиксация получает `DbUpdateConcurrencyException` → 409 вместо тихой перезаписи |
 | `IServiceScopeFactory` | `BookingBackgroundService`              | изоляция scoped-зависимостей в синглтоне: каждая задача обработки получает свой DbContext и параллельные задачи не делят состояние |
 
 `SemaphoreSlim` вместо `lock` — внутри критической секции есть `await`
@@ -336,7 +340,7 @@ curl http://localhost:5140/bookings/<bookingId>
 ```bash
 # 1. Создать мероприятие
 curl -X POST http://localhost:5140/events -H "Content-Type: application/json" \
-  -d '{"title":"Конференция .NET","startAt":"2027-01-10T10:00:00","endAt":"2027-01-12T18:00:00"}'
+  -d '{"title":"Конференция .NET","startAt":"2027-01-10T10:00:00","endAt":"2027-01-12T18:00:00","totalSeats":100}'
 # → 201 Created, в ответе id мероприятия
 
 # 2. Забронировать место — быстрый ответ
@@ -361,11 +365,13 @@ curl http://localhost:5140/bookings/<bookingId>
 - валидация тела запроса и query-параметров → `400 Bad Request`;
 - несуществующий маршрут или метод → `404 Not Found` / `405 Method Not Allowed`;
 - несуществующее мероприятие → `404 Not Found` (из `ExceptionHandlingMiddleware`);
+- исчерпание мест или конкурентное обновление одного мероприятия → `409 Conflict`;
 - непредвиденные ошибки → `500 Internal Server Error`.
 
 Необработанные исключения перехватывает глобальный `ExceptionHandlingMiddleware`:
 `ValidationException` и `BadHttpRequestException` → 400, `NotFoundException` → 404,
-остальное → 500. Ошибки логируются через `ILogger`; текст непредвиденного исключения
+`NoAvailableSeatsException` и `DbUpdateConcurrencyException` → 409, остальное → 500.
+Ошибки логируются через `ILogger`; текст непредвиденного исключения
 наружу не отдаётся — он остаётся только в логе, а в ответе есть `traceId` для сопоставления.
 
 Ошибка валидации (`400 Bad Request`):
